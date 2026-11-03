@@ -42,12 +42,12 @@ impl OxrExtensions {
     }
     /// returns true if all of the extensions enabled are also available in `available_exts`
     pub fn is_available(&self, available_exts: &OxrExtensions) -> bool {
-        self.0.intersection(&available_exts) == self.0
+        self.0.intersection(available_exts) == self.0
     }
     /// Returns any extensions needed by `required_exts` that aren't available in `self`
     pub fn unavailable_exts(&self, required_exts: &Self) -> Vec<String> {
         required_exts
-            .difference(&self)
+            .difference(self)
             .names()
             .into_iter()
             .filter_map(|v| {
@@ -69,13 +69,7 @@ impl BitOr for OxrExtensions {
 
     // this is horribly slow, but doesn't require a bunch of code duplication
     fn bitor(self, rhs: Self) -> Self::Output {
-        Self(
-            self.0
-                .names()
-                .into_iter()
-                .chain(rhs.names().into_iter())
-                .collect(),
-        )
+        Self(self.0.names().into_iter().chain(rhs.names()).collect())
     }
 }
 impl BitAnd for OxrExtensions {
