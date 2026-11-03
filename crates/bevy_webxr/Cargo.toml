@@ -6,6 +6,10 @@ edition.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+default = ["gizmos"]
+gizmos = ["bevy_mod_xr/gizmos"]
+
 # bevy can't be placed behind target or proc macros won't work properly
 [dependencies]
 # bevy.workspace = true

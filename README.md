@@ -4,6 +4,16 @@ A crate for adding openxr (and in the future webxr) support to Bevy.
 
 To see it in action run the example in `crates/bevy_openxr/examples` with `cargo run -p bevy_mod_openxr --example 3d_scene`
 
+## Features
+
+The `gizmos` feature enables XR hand and tracker debug drawing and is enabled by
+default. OpenXR, WebXR and the utilities forward it to the shared XR crate. To
+omit it, disable default features on each XR dependency and select a native
+backend explicitly, for example `features = ["vulkan"]` on the OpenXR or utility
+crate. Features are additive: Bevy defaults or another dependency can still
+enable gizmos. Examples that draw gizmos require the `gizmos` feature; the Android
+sample selects it explicitly.
+
 ## Discord
 
 Come hang out if you have questions or issues 

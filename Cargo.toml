@@ -10,30 +10,30 @@ resolver = "2"
 members = ["crates/*", "crates/bevy_openxr/examples/android"]
 
 [workspace.dependencies]
-bevy = "0.20"
-bevy_android = { version = "0.20", default-features = false }
-bevy_ecs = { version = "0.20", default-features = false }
-bevy_extract = { version = "0.20", default-features = true }
-bevy_math = { version = "0.20", default-features = false }
-bevy_render = { version = "0.20", default-features = false }
-bevy_core_pipeline = { version = "0.20", default-features = false }
-bevy_window = { version = "0.20", default-features = false }
-bevy_winit = { version = "0.20", default-features = false }
-bevy_pbr = { version = "0.20", default-features = false }
-bevy_app = { version = "0.20", default-features = false }
-bevy_reflect = { version = "0.20", default-features = false }
-bevy_log = { version = "0.20", default-features = false }
-bevy_gizmos = { version = "0.20", default-features = false }
-bevy_camera = { version = "0.20", default-features = false }
-bevy_color = { version = "0.20", default-features = false }
-bevy_transform = { version = "0.20", default-features = false }
-bevy_derive = { version = "0.20", default-features = false }
-bevy_platform = { version = "0.20", default-features = false }
+bevy = "0.20.0-dev"
+bevy_android = { version = "0.20.0-dev", default-features = false }
+bevy_ecs = { version = "0.20.0-dev", default-features = false }
+bevy_extract = { version = "0.20.0-dev", default-features = true }
+bevy_math = { version = "0.20.0-dev", default-features = false }
+bevy_render = { version = "0.20.0-dev", default-features = false }
+bevy_core_pipeline = { version = "0.20.0-dev", default-features = false }
+bevy_window = { version = "0.20.0-dev", default-features = false }
+bevy_winit = { version = "0.20.0-dev", default-features = false }
+bevy_pbr = { version = "0.20.0-dev", default-features = false }
+bevy_app = { version = "0.20.0-dev", default-features = false }
+bevy_reflect = { version = "0.20.0-dev", default-features = false }
+bevy_log = { version = "0.20.0-dev", default-features = false }
+bevy_gizmos = { version = "0.20.0-dev", default-features = false }
+bevy_camera = { version = "0.20.0-dev", default-features = false }
+bevy_color = { version = "0.20.0-dev", default-features = false }
+bevy_transform = { version = "0.20.0-dev", default-features = false }
+bevy_derive = { version = "0.20.0-dev", default-features = false }
+bevy_platform = { version = "0.20.0-dev", default-features = false }
 
 
-bevy_mod_xr = { path = "crates/bevy_xr", version = "0.6.0" }
-bevy_mod_openxr = { path = "crates/bevy_openxr", version = "0.6.0" }
-bevy_xr_utils = { path = "crates/bevy_xr_utils", version = "0.6.0" }
+bevy_mod_xr = { path = "crates/bevy_xr", version = "0.6.0", default-features = false }
+bevy_mod_openxr = { path = "crates/bevy_openxr", version = "0.6.0", default-features = false }
+bevy_xr_utils = { path = "crates/bevy_xr_utils", version = "0.6.0", default-features = false }
 openxr = "0.22.0"
 thiserror = "2.0.3"
 wgpu = { version = "30", default-features = false, features = ["wgsl"] }

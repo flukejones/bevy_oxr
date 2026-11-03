@@ -8,11 +8,13 @@ publish = false
 
 [dependencies]
 bevy_mod_openxr = { workspace = true, features = [
+    "vulkan",
+    "gizmos",
     "window_support",
     "fb_passthrough",
 ] }
-bevy_xr_utils.workspace = true
-bevy_mod_xr.workspace = true
+bevy_xr_utils = { workspace = true, features = ["vulkan", "gizmos"] }
+bevy_mod_xr = { workspace = true, features = ["gizmos"] }
 bevy = { workspace = true, features = ["android-native-activity"] } # cargo-apk is not compatible with android-game-activity
 
 [build-dependencies]

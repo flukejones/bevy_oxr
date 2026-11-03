@@ -8,7 +8,8 @@ license.workspace = true
 keywords = ["gamedev", "bevy", "Xr", "Vr", "OpenXR"]
 
 [features]
-default = ["vulkan"]
+default = ["vulkan", "gizmos"]
+gizmos = ["bevy_mod_xr/gizmos"]
 vulkan = ["wgpu/vulkan-portability", "wgpu-hal/vulkan", "dep:ash", "dep:android_system_properties"]
 metal = ["wgpu/metal", "wgpu-hal/metal", "dep:objc2", "dep:objc2-metal"]
 d3d12 = ["wgpu/dx12", "wgpu-hal/dx12", "dep:winapi"]
@@ -61,3 +62,23 @@ winapi = { version = "0.3.9", optional = true }
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"
+
+[[example]]
+name = "3d_scene"
+required-features = ["gizmos"]
+
+[[example]]
+name = "custom_vulkan_extensions"
+required-features = ["gizmos", "vulkan"]
+
+[[example]]
+name = "overlay"
+required-features = ["gizmos"]
+
+[[example]]
+name = "raw_actions"
+required-features = ["gizmos"]
+
+[[example]]
+name = "sessions"
+required-features = ["gizmos"]

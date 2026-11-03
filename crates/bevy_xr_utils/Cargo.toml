@@ -8,6 +8,18 @@ description = "utils for bevy_mod_xr and bevy_mod_openxr"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = ["vulkan", "gizmos"]
+gizmos = [
+    "dep:bevy_color",
+    "dep:bevy_gizmos",
+    "bevy_mod_xr/gizmos",
+    "bevy_mod_openxr/gizmos",
+]
+vulkan = ["bevy_mod_openxr/vulkan"]
+metal = ["bevy_mod_openxr/metal"]
+d3d12 = ["bevy_mod_openxr/d3d12"]
+
 [dependencies]
 # bevy = { workspace = true, features = ["bevy_gizmos"] }
 bevy_mod_xr.workspace = true
@@ -15,8 +27,8 @@ bevy_mod_openxr.workspace = true
 bevy_ecs.workspace=true
 bevy_app.workspace=true
 bevy_transform.workspace=true
-bevy_color.workspace=true
-bevy_gizmos.workspace=true
+bevy_color = { workspace = true, optional = true }
+bevy_gizmos = { workspace = true, optional = true }
 bevy_log.workspace=true
 bevy_derive.workspace=true
 bevy_math.workspace=true
@@ -31,3 +43,19 @@ openxr_mndx_xdev_space = "0.3.0"
 [lints.clippy]
 too_many_arguments = "allow"
 type_complexity = "allow"
+
+[[example]]
+name = "actions"
+required-features = ["gizmos"]
+
+[[example]]
+name = "mndx_xdev_spaces"
+required-features = ["gizmos"]
+
+[[example]]
+name = "tracking_utils"
+required-features = ["gizmos"]
+
+[[example]]
+name = "transform_utils"
+required-features = ["gizmos"]
