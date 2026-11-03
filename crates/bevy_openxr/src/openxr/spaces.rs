@@ -13,6 +13,7 @@ use bevy_transform::components::Transform;
 use openxr::{
     Action, Path, Posef, ReferenceSpaceType, Space, SpaceLocationFlags, SpaceVelocityFlags,
 };
+use std::{any::Any, sync::Arc};
 
 use crate::{
     helper_traits::{ToPosef, ToQuat, ToVec3},
@@ -176,12 +177,22 @@ pub trait OxrSpaceExt {
     fn openxr_space(&self) -> Option<&Space>;
 }
 
+pub(crate) struct OxrSpaceOwner {
+    /// Native child is destroyed before its optional parent guard.
+    pub space: Space,
+    pub _parent: Option<Arc<dyn Any + Send + Sync>>,
+}
+
 impl OxrSpaceExt for XrSpace {
     fn from_openxr_space(space: Space) -> Self {
-        Self::new(space)
+        Self::new(OxrSpaceOwner {
+            space,
+            _parent: None,
+        })
     }
     fn openxr_space(&self) -> Option<&Space> {
-        self.downcast_ref()
+        self.downcast_ref::<OxrSpaceOwner>()
+            .map(|owner| &owner.space)
     }
 }
 

@@ -13,6 +13,7 @@ vulkan = ["wgpu/vulkan-portability", "wgpu-hal/vulkan", "dep:ash", "dep:android_
 metal = ["wgpu/metal", "wgpu-hal/metal", "dep:objc2", "dep:objc2-metal"]
 d3d12 = ["wgpu/dx12", "wgpu-hal/dx12", "dep:winapi"]
 fb_passthrough = []
+render_models = []
 reflect = ["dep:bevy_reflect"]
 window_support = ["dep:bevy_winit", "dep:bevy_window"]
 
