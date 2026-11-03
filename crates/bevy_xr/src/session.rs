@@ -1,13 +1,13 @@
 use std::convert::identity;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 use bevy_app::{App, AppExit, MainScheduleOrder, Plugin, PostUpdate, PreUpdate};
 use bevy_camera::visibility::Visibility;
 use bevy_derive::Deref;
 use bevy_ecs::component::Component;
 use bevy_ecs::entity::Entity;
-use bevy_ecs::hierarchy::Children;
+use bevy_ecs::hierarchy::ChildOf;
 use bevy_ecs::lifecycle::HookContext;
 use bevy_ecs::message::{Message, MessageReader, MessageWriter};
 use bevy_ecs::query::{Has, With};
@@ -19,12 +19,12 @@ use bevy_ecs::schedule::{
 };
 use bevy_ecs::system::{Local, Query, Res, ResMut};
 use bevy_ecs::world::DeferredWorld;
+#[cfg(feature = "reflect")]
+use bevy_reflect::Reflect;
 use bevy_render::extract_resource::{ExtractResource, ExtractResourcePlugin};
 use bevy_render::{Render, RenderApp, RenderSystems};
-use bevy_transform::components::{GlobalTransform, Transform};
 use bevy_transform::TransformSystems;
-#[cfg(feature="reflect")]
-use bevy_reflect::Reflect;
+use bevy_transform::components::{GlobalTransform, Transform};
 
 /// Message sent to instruct backends to create an XR session. Only works when the [`XrState`] is [`Available`](XrState::Available).
 #[derive(Message, Clone, Copy, Default)]
@@ -121,7 +121,7 @@ pub struct XrTracker;
 fn on_tracker_add(mut world: DeferredWorld, HookContext { entity, .. }: HookContext) {
     if world
         .entity(entity)
-        .get_components::<Has<Children>>()
+        .get_components::<Has<ChildOf>>()
         .is_ok_and(identity)
     {
         return;
@@ -352,3 +352,49 @@ macro_rules! state_matches {
 }
 
 pub use state_matches;
+
+#[cfg(test)]
+mod tests {
+    use super::{XrSessionPlugin, XrTracker, XrTrackingRoot};
+    use bevy_app::App;
+    use bevy_ecs::{entity::Entity, hierarchy::ChildOf, query::With};
+
+    #[test]
+    fn tracking_registration_preserves_explicit_parents_and_attaches_existing_subtrees() {
+        let mut app = App::new();
+        app.add_plugins(XrSessionPlugin { auto_handle: false });
+        let root = app
+            .world_mut()
+            .query_filtered::<Entity, With<XrTrackingRoot>>()
+            .single(app.world())
+            .expect("one tracking root");
+        let parent = app.world_mut().spawn_empty().id();
+        let explicit = app.world_mut().spawn(ChildOf(parent)).id();
+        app.world_mut().entity_mut(explicit).insert(XrTracker);
+        let subtree = app.world_mut().spawn_empty().id();
+        let child = app.world_mut().spawn(ChildOf(subtree)).id();
+        app.world_mut().entity_mut(subtree).insert(XrTracker);
+        app.world_mut().flush();
+        assert_eq!(
+            app.world()
+                .get::<ChildOf>(explicit)
+                .expect("explicit attachment remains")
+                .parent(),
+            parent
+        );
+        assert_eq!(
+            app.world()
+                .get::<ChildOf>(subtree)
+                .expect("unattached tracker joined root")
+                .parent(),
+            root
+        );
+        assert_eq!(
+            app.world()
+                .get::<ChildOf>(child)
+                .expect("subtree remains intact")
+                .parent(),
+            subtree
+        );
+    }
+}
