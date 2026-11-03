@@ -5,6 +5,7 @@ use bevy_math::UVec2;
 use bevy_render::RenderApp;
 use bevy_render::extract_resource::ExtractResource;
 use bevy_render::render_resource::TextureView;
+use bevy_render::settings::WgpuSettings;
 use openxr::sys;
 use std::{any::Any, array::from_fn, ptr, sync::Arc};
 
@@ -123,11 +124,12 @@ impl OxrInstance {
         &self,
         system_id: openxr::SystemId,
         manual_config: Option<&OxrManualGraphicsConfig>,
+        settings: &WgpuSettings,
     ) -> OxrResult<(WgpuGraphics, SessionGraphicsCreateInfo)> {
         graphics_match!(
             self.1;
             _ => {
-                let (graphics, session_info) = Api::init_graphics(&self.2, self, system_id, manual_config)?;
+                let (graphics, session_info) = Api::init_graphics(&self.2, self, system_id, manual_config, settings)?;
 
                 Ok((graphics, SessionGraphicsCreateInfo(Api::wrap(session_info))))
             }

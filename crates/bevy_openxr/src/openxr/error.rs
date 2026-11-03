@@ -26,6 +26,15 @@ pub enum OxrError {
     WgpuDeviceError(#[from] wgpu_hal::DeviceError),
     #[error("WGPU request device error: {0}")]
     WgpuRequestDeviceError(#[from] wgpu::RequestDeviceError),
+    /// The runtime-required Metal device is absent from wgpu's exposed adapters.
+    #[error("OpenXR Metal device {0:#x} is not exposed by wgpu")]
+    NoMatchingMetalDevice(usize),
+    /// A runtime image violates the negotiated Metal swapchain contract.
+    #[error("invalid OpenXR Metal image: {0}")]
+    InvalidMetalImage(&'static str),
+    /// A fallback adapter could not be selected.
+    #[error("WGPU request adapter error: {0}")]
+    WgpuRequestAdapterError(#[from] wgpu::RequestAdapterError),
     #[error("Unsupported texture format: {0:?}")]
     UnsupportedTextureFormat(wgpu::TextureFormat),
     #[error("Graphics backend '{0:?}' is not available")]
@@ -42,9 +51,7 @@ pub enum OxrError {
     UnavailableExtensions(UnavailableExts),
     #[error("Could not meet graphics requirements for platform. See console for details")]
     FailedGraphicsRequirements,
-    #[error(
-        "Tried to use item {item} with backend {backend}. Expected backend {expected_backend}"
-    )]
+    #[error("Tried to use item {item} with backend {backend}. Expected backend {expected_backend}")]
     GraphicsBackendMismatch {
         item: &'static str,
         backend: &'static str,
@@ -70,6 +77,7 @@ pub use init_error::InitError;
 /// This module is needed because thiserror does not allow conditional compilation within enums for some reason,
 /// so graphics api specific errors are implemented here.
 mod init_error {
+    #[cfg(feature = "vulkan")]
     use super::OxrError;
     use std::fmt;
 
@@ -84,17 +92,17 @@ mod init_error {
     }
 
     impl fmt::Display for InitError {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
+        fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            match *self {
                 #[cfg(feature = "vulkan")]
-                InitError::VulkanError(error) => write!(f, "Vulkan error: {}", error),
+                InitError::VulkanError(ref error) => write!(_f, "Vulkan error: {}", error),
                 #[cfg(feature = "vulkan")]
-                InitError::VulkanLoadingError(error) => {
-                    write!(f, "Vulkan loading error: {}", error)
+                InitError::VulkanLoadingError(ref error) => {
+                    write!(_f, "Vulkan loading error: {}", error)
                 }
                 #[cfg(all(feature = "d3d12", windows))]
                 InitError::FailedToFindD3D12Adapter => write!(
-                    f,
+                    _f,
                     "Failed to find D3D12 adapter matching LUID provided by the OpenXR runtime"
                 ),
             }

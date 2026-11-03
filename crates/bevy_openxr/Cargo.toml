@@ -9,7 +9,8 @@ keywords = ["gamedev", "bevy", "Xr", "Vr", "OpenXR"]
 
 [features]
 default = ["vulkan"]
-vulkan = ["dep:ash", "dep:android_system_properties"]
+vulkan = ["wgpu/vulkan-portability", "wgpu-hal/vulkan", "dep:ash", "dep:android_system_properties"]
+metal = ["wgpu/metal", "wgpu-hal/metal", "dep:objc2", "dep:objc2-metal"]
 d3d12 = ["wgpu/dx12", "wgpu-hal/dx12", "dep:winapi"]
 fb_passthrough = []
 reflect = ["dep:bevy_reflect"]
@@ -48,8 +49,9 @@ wgpu.workspace = true
 wgpu-hal.workspace = true
 ash = { version = "0.38", optional = true }
 
-[target.'cfg(target_family = "unix")'.dependencies]
-wgpu = { workspace = true, features = ["vulkan-portability"] }
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = { version = "0.6.4", default-features = false, features = ["std"], optional = true }
+objc2-metal = { version = "0.3.2", default-features = false, features = ["std", "MTLDevice", "MTLCommandQueue", "MTLTexture", "MTLResource", "MTLPixelFormat"], optional = true }
 
 [target.'cfg(target_family = "windows")'.dependencies]
 openxr = { workspace = true, features = ["mint", "static"] }

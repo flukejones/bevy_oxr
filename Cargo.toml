@@ -36,8 +36,8 @@ bevy_mod_openxr = { path = "crates/bevy_openxr", version = "0.6.0" }
 bevy_xr_utils = { path = "crates/bevy_xr_utils", version = "0.6.0" }
 openxr = "0.22.0"
 thiserror = "2.0.3"
-wgpu = "30"
-wgpu-hal = "30"
+wgpu = { version = "30", default-features = false, features = ["wgsl"] }
+wgpu-hal = { version = "30", default-features = false }
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]

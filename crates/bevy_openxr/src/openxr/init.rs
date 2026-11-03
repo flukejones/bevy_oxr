@@ -1,3 +1,6 @@
+#[cfg(target_os = "android")]
+use std::ffi::c_void;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
@@ -40,7 +43,7 @@ use bevy_render::renderer::RenderAdapterInfo;
 use bevy_render::renderer::RenderDevice;
 use bevy_render::renderer::RenderInstance;
 use bevy_render::renderer::RenderQueue;
-use bevy_render::settings::RenderCreation;
+use bevy_render::settings::{RenderCreation, WgpuSettings};
 #[cfg(feature = "window_support")]
 use bevy_winit::UpdateMode;
 #[cfg(feature = "window_support")]
@@ -96,6 +99,10 @@ pub fn should_render(frame_state: Option<Res<OxrFrameState>>) -> bool {
 }
 
 pub struct OxrInitPlugin {
+    /// Device feature, limit and memory policy applied to the runtime-required adapter.
+    pub wgpu_settings: WgpuSettings,
+    /// An explicit standard OpenXR loader library; `None` uses the platform search path.
+    pub loader_path: Option<PathBuf>,
     /// Information about the app this is being used to build.
     pub app_info: AppInfo,
     /// Extensions wanted for this session.
@@ -110,6 +117,8 @@ pub struct OxrInitPlugin {
 impl Default for OxrInitPlugin {
     fn default() -> Self {
         Self {
+            wgpu_settings: WgpuSettings::default(),
+            loader_path: None,
             app_info: Default::default(),
             exts: {
                 let mut exts = OxrExtensions::default();
@@ -207,7 +216,7 @@ impl Plugin for OxrInitPlugin {
                     && let Ok(WgpuGraphics(device, queue, adapter_info, adapter, wgpu_instance)) =
                         graphics_match!(
                             cfg.fallback_backend;
-                            _ => Api::init_fallback_graphics(&self.app_info ,&cfg)
+                            _ => Api::init_fallback_graphics(&self.app_info ,&cfg, &self.wgpu_settings)
                         )
                         .inspect_err(|err| {
                             error!("Failed to initialize custom fallback graphics: {err}")
@@ -311,15 +320,18 @@ impl OxrInitPlugin {
         let entry = OxrEntry(openxr::Entry::linked(&())?);
         #[cfg(not(windows))]
         let entry = OxrEntry(unsafe {
-            openxr::Entry::load(
-                #[cfg(not(target_os = "android"))]
-                &(),
-                #[cfg(target_os = "android")]
-                &openxr::AndroidPlatformInfo::new(
-                    jni::JavaVM::singleton().unwrap().get_raw() as *mut core::ffi::c_void,
-                    bevy_android::ANDROID_APP.get().unwrap().activity_as_ptr(),
-                ),
-            )?
+            #[cfg(not(target_os = "android"))]
+            let platform = ();
+            #[cfg(target_os = "android")]
+            let platform = openxr::AndroidPlatformInfo::new(
+                jni::JavaVM::singleton().unwrap().get_raw() as *mut c_void,
+                bevy_android::ANDROID_APP.get().unwrap().activity_as_ptr(),
+            );
+            if let Some(path) = &self.loader_path {
+                openxr::Entry::load_from(path, &platform)?
+            } else {
+                openxr::Entry::load(&platform)?
+            }
         });
 
         let available_exts = entry.enumerate_extensions()?;
@@ -381,7 +393,8 @@ impl OxrInitPlugin {
             }
         );
 
-        let (graphics, graphics_info) = instance.init_graphics(system_id, cfg)?;
+        let (graphics, graphics_info) =
+            instance.init_graphics(system_id, cfg, &self.wgpu_settings)?;
 
         Ok((
             instance,

@@ -1,5 +1,7 @@
 // #[cfg(all(feature = "d3d12", windows))]
 // mod d3d12;
+#[cfg(all(feature = "metal", target_os = "macos"))]
+pub mod metal;
 #[cfg(feature = "vulkan")]
 pub mod vulkan;
 
@@ -10,6 +12,7 @@ use std::{
 
 use bevy_ecs::resource::Resource;
 use bevy_math::UVec2;
+use bevy_render::settings::{WgpuSettings, WgpuSettingsPriority};
 use openxr::{FrameStream, FrameWaiter, Session};
 
 use crate::{
@@ -52,6 +55,7 @@ pub unsafe trait GraphicsExt: openxr::Graphics {
         instance: &openxr::Instance,
         system_id: openxr::SystemId,
         cfg: Option<&OxrManualGraphicsConfig>,
+        settings: &WgpuSettings,
     ) -> Result<(WgpuGraphics, Self::SessionCreateInfo)>;
     /// Creates a native session whose drop guard retains its graphics resources through destruction.
     ///
@@ -68,6 +72,7 @@ pub unsafe trait GraphicsExt: openxr::Graphics {
     fn init_fallback_graphics(
         app_info: &AppInfo,
         cfg: &OxrManualGraphicsConfig,
+        settings: &WgpuSettings,
     ) -> Result<WgpuGraphics>;
 }
 
@@ -107,6 +112,8 @@ impl GraphicsBackend {
     const ALL: &'static [Self] = &[
         #[cfg(feature = "vulkan")]
         Self::Vulkan(()),
+        #[cfg(all(feature = "metal", target_os = "macos"))]
+        Self::Metal(()),
         // #[cfg(all(feature = "d3d12", windows))]
         // Self::D3D12(()),
     ];
@@ -136,6 +143,8 @@ impl GraphicsBackend {
 pub enum GraphicsWrap<T: GraphicsType> {
     #[cfg(feature = "vulkan")]
     Vulkan(T::Inner<openxr::Vulkan>),
+    #[cfg(all(feature = "metal", target_os = "macos"))]
+    Metal(T::Inner<openxr::Metal>),
     // #[cfg(all(feature = "d3d12", windows))]
     // D3D12(T::Inner<openxr::D3D12>),
 }
@@ -206,6 +215,12 @@ macro_rules! graphics_match {
                 type Api = openxr::Vulkan;
                 graphics_match!(@arm_impl Vulkan; $expr $(=> $($return)*)?)
             },
+            #[cfg(all(feature = "metal", target_os = "macos"))]
+            $crate::graphics::GraphicsWrap::Metal($var) => {
+                #[allow(unused)]
+                type Api = openxr::Metal;
+                graphics_match!(@arm_impl Metal; $expr $(=> $($return)*)?)
+            },
             // #[cfg(all(feature = "d3d12", windows))]
             // $crate::graphics::GraphicsWrap::D3D12($var) => {
             //     #[allow(unused)]
@@ -233,3 +248,29 @@ macro_rules! graphics_match {
 }
 
 pub(crate) use graphics_match;
+
+pub(crate) fn device_features_and_limits(
+    adapter_features: wgpu::Features,
+    adapter_limits: wgpu::Limits,
+    device_type: wgpu::DeviceType,
+    settings: &WgpuSettings,
+) -> (wgpu::Features, wgpu::Limits) {
+    let (mut features, mut limits) =
+        if matches!(settings.priority, WgpuSettingsPriority::Functionality) {
+            let mut features = adapter_features;
+            if device_type == wgpu::DeviceType::DiscreteGpu {
+                features.remove(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS);
+            }
+            (features, adapter_limits)
+        } else {
+            (wgpu::Features::empty(), settings.limits.clone())
+        };
+    if let Some(disabled) = settings.disabled_features {
+        features.remove(disabled);
+    }
+    features |= settings.features;
+    if let Some(constrained) = &settings.constrained_limits {
+        limits = limits.or_worse_values_from(constrained);
+    }
+    (features, limits)
+}

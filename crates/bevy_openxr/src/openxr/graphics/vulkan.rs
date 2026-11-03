@@ -5,13 +5,16 @@ use std::str::FromStr;
 use ash::vk::{self, Handle};
 use bevy_log::{debug, error};
 use bevy_math::UVec2;
+use bevy_render::settings::WgpuSettings;
 use openxr::sys::Handle as _;
 use openxr::{Version, sys};
-use wgpu::{ExperimentalFeatures, InstanceFlags, Limits, MemoryBudgetThresholds, TextureUses, wgt};
+use wgpu::{ExperimentalFeatures, InstanceFlags, TextureUses, wgt};
 use wgpu_hal::Api;
 use wgpu_hal::api::Vulkan;
 
-use super::{GraphicsExt, GraphicsType, GraphicsWrap, OxrManualGraphicsConfig};
+use super::{
+    GraphicsExt, GraphicsType, GraphicsWrap, OxrManualGraphicsConfig, device_features_and_limits,
+};
 use crate::error::OxrError;
 use crate::session::OxrSessionCreateNextChain;
 use crate::types::{AppInfo, OxrExtensions, Result, WgpuGraphics};
@@ -113,6 +116,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
         instance: &openxr::Instance,
         system_id: openxr::SystemId,
         cfg: Option<&OxrManualGraphicsConfig>,
+        settings: &WgpuSettings,
     ) -> Result<(WgpuGraphics, Self::SessionCreateInfo)> {
         let reqs = instance.graphics_requirements::<openxr::Vulkan>(system_id)?;
         if VK_TARGET_VERSION < reqs.min_api_version_supported
@@ -126,7 +130,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
             return Err(OxrError::FailedGraphicsRequirements);
         };
         let vk_entry = unsafe { ash::Entry::load() }?;
-        let (flags, instance_exts, device_exts) = get_extensions(cfg, &vk_entry)?;
+        let (flags, instance_exts, device_exts) = get_extensions(cfg, &vk_entry, settings)?;
         let vk_instance = unsafe {
             let extensions_cchar: Vec<_> = instance_exts.iter().map(|s| s.as_ptr()).collect();
 
@@ -165,6 +169,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
             instance_exts,
             flags,
             device_exts,
+            settings,
             |info| unsafe {
                 let vk_device = instance
                     .create_vulkan_device(
@@ -221,9 +226,11 @@ unsafe impl GraphicsExt for openxr::Vulkan {
     fn init_fallback_graphics(
         app_info: &AppInfo,
         cfg: &OxrManualGraphicsConfig,
+        settings: &WgpuSettings,
     ) -> Result<WgpuGraphics> {
         let vk_entry = unsafe { ash::Entry::load() }?;
-        let (instance_flags, instance_exts, device_exts) = get_extensions(Some(cfg), &vk_entry)?;
+        let (instance_flags, instance_exts, device_exts) =
+            get_extensions(Some(cfg), &vk_entry, settings)?;
 
         let vk_instance = unsafe {
             let extensions_cchar: Vec<_> = instance_exts.iter().map(|s| s.as_ptr()).collect();
@@ -271,6 +278,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
             instance_exts,
             instance_flags,
             device_exts,
+            settings,
             |info| unsafe { Ok(vk_instance.create_device(vk_physical_device, info, None)?) },
         )
         .map(|v| v.0)
@@ -280,8 +288,9 @@ unsafe impl GraphicsExt for openxr::Vulkan {
 fn get_extensions(
     cfg: Option<&OxrManualGraphicsConfig>,
     vk_entry: &ash::Entry,
+    settings: &WgpuSettings,
 ) -> Result<(wgpu::InstanceFlags, Vec<&'static CStr>, Vec<&'static CStr>)> {
-    let flags = wgpu::InstanceFlags::default().with_env();
+    let flags = settings.instance_flags;
     let mut instance_exts =
         <Vulkan as Api>::Instance::desired_extensions(vk_entry, VK_TARGET_VERSION_ASH, flags)?;
     let mut device_exts = vec![
@@ -313,6 +322,7 @@ fn init_from_instance_and_dev(
     instance_exts: Vec<&'static CStr>,
     instance_flags: InstanceFlags,
     device_exts: Vec<&'static CStr>,
+    settings: &WgpuSettings,
     create_dev: impl for<'a> FnOnce(&'a vk::DeviceCreateInfo) -> Result<ash::Device>,
 ) -> Result<(WgpuGraphics, openxr::vulkan::SessionCreateInfo)> {
     let api_layers = unsafe { vk_entry.enumerate_instance_layer_properties()? };
@@ -379,7 +389,7 @@ fn init_from_instance_and_dev(
             None,
             instance_exts,
             instance_flags,
-            MemoryBudgetThresholds::default(),
+            settings.instance_memory_budget_thresholds,
             has_nv_optimus,
             None,
         )?
@@ -389,7 +399,19 @@ fn init_from_instance_and_dev(
         error!("WGPU failed to provide an adapter");
         return Err(OxrError::FailedGraphicsRequirements);
     };
-    let wgpu_features = wgpu_exposed_adapter.features;
+    let (wgpu_features, mut limits) = device_features_and_limits(
+        wgpu_exposed_adapter.features,
+        wgpu_exposed_adapter.capabilities.limits.clone(),
+        wgpu_exposed_adapter.info.device_type,
+        settings,
+    );
+    // Raw initialization bypasses wgpu's indirect-validation address-range clamp.
+    limits.max_buffer_size = limits.max_buffer_size.min(u32::MAX as u64);
+    limits.max_uniform_buffer_binding_size =
+        limits.max_uniform_buffer_binding_size.min(u32::MAX as u64);
+    limits.max_storage_buffer_binding_size = limits
+        .max_storage_buffer_binding_size
+        .min(u32::MAX as u64 & !(wgt::STORAGE_BINDING_SIZE_ALIGNMENT as u64 - 1));
     debug!("wgpu features: {wgpu_features:#?}");
 
     let mut enabled_extensions = wgpu_exposed_adapter
@@ -423,8 +445,8 @@ fn init_from_instance_and_dev(
                 None,
                 &enabled_extensions,
                 wgpu_features,
-                &Limits::defaults(),
-                &wgpu::MemoryHints::Performance,
+                &limits,
+                &settings.memory_hints,
                 family_info.queue_family_index,
                 0,
             )
@@ -441,24 +463,16 @@ fn init_from_instance_and_dev(
         unsafe { wgpu::Instance::from_hal::<wgpu_hal::api::Vulkan>(wgpu_vk_instance) };
     let wgpu_adapter = unsafe { wgpu_instance.create_adapter_from_hal(wgpu_exposed_adapter) };
 
-    let mut limits = wgpu_adapter.limits();
-    // Clamp limits like in wgpu-core::Instance::adjust_limits_for_indirect_validation, because that doesn't get called for create_device_from_hal
-    limits.max_buffer_size = limits.max_buffer_size.min(u32::MAX as u64);
-    limits.max_uniform_buffer_binding_size =
-        limits.max_uniform_buffer_binding_size.min(u32::MAX as u64);
-    limits.max_storage_buffer_binding_size = limits
-        .max_storage_buffer_binding_size
-        .min(u32::MAX as u64 & !(wgt::STORAGE_BINDING_SIZE_ALIGNMENT as u64 - 1));
     debug!("wgpu_limits: {limits:#?}");
 
     let (wgpu_device, wgpu_queue) = unsafe {
         wgpu_adapter.create_device_from_hal(
             wgpu_open_device,
             &wgpu::DeviceDescriptor {
-                label: None,
+                label: settings.device_label.as_deref(),
                 required_features: wgpu_features,
                 required_limits: limits,
-                memory_hints: wgpu::MemoryHints::Performance,
+                memory_hints: settings.memory_hints.clone(),
                 trace: wgpu::Trace::Off,
                 experimental_features: ExperimentalFeatures::enabled(),
             },
