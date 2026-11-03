@@ -1,5 +1,9 @@
 use bevy_app::{App, Plugin, PostUpdate};
-use bevy_ecs::{message::{Message, MessageReader}, query::With, system::{Query, ResMut}};
+use bevy_ecs::{
+    message::{Message, MessageReader},
+    query::With,
+    system::{Query, ResMut},
+};
 use bevy_log::debug;
 use bevy_math::{Quat, Vec3};
 use bevy_mod_openxr::{
@@ -35,7 +39,7 @@ pub fn handle_transform_events(
     let result = root_query.single_mut();
     match result {
         Ok(mut root_transform) => {
-            let view = views.first();
+            let view = views.views.first();
             match view {
                 Some(view) => {
                     //we want the view translation with a height of zero for a few calculations

@@ -8,8 +8,8 @@ use bevy_ecs::system::{Commands, Query, Res};
 use bevy_ecs::world::World;
 use bevy_log::{debug, error, warn};
 use bevy_mod_xr::hands::{
-    spawn_hand_bones, HandBone, HandSide, SpawnHandTracker, SpawnHandTrackerCommandExecutor,
-    XrHandBoneRadius,
+    HandBone, HandSide, SpawnHandTracker, SpawnHandTrackerCommandExecutor, XrHandBoneRadius,
+    spawn_hand_bones,
 };
 use bevy_mod_xr::hands::{LeftHand, RightHand, XrHandBoneEntities};
 use bevy_mod_xr::session::{XrPreDestroySession, XrSessionCreated};
@@ -18,13 +18,14 @@ use bevy_mod_xr::spaces::{
     XrSpaceVelocityFlags, XrVelocity,
 };
 use bevy_transform::components::Transform;
+use openxr::sys::Result as XrResult;
 use openxr::{SpaceLocationFlags, SpaceVelocityFlags};
 
 use crate::helper_traits::ToVec3;
 use crate::resources::OxrFrameState;
 use crate::resources::Pipelined;
 use crate::session::OxrSession;
-use crate::spaces::{OxrSpaceLocationFlags, OxrSpaceVelocityFlags};
+use crate::spaces::{OxrSpaceExt, OxrSpaceLocationFlags, OxrSpaceVelocityFlags};
 use crate::{openxr_session_available, openxr_session_running};
 
 pub struct HandTrackingPlugin {
@@ -69,12 +70,12 @@ fn handle_tracker_spawn(world: &mut World, tracker: Entity, side: HandSide) {
         HandSide::Right => openxr::HandEXT::RIGHT,
     }) {
         Ok(t) => t,
-        Err(openxr::sys::Result::ERROR_EXTENSION_NOT_PRESENT) => {
+        Err(XrResult::ERROR_EXTENSION_NOT_PRESENT) => {
             warn!("Handtracking Extension not loaded, Unable to create Handtracker!");
             return;
         }
         Err(err) => {
-            warn!("Error while creating Handtracker: {}", err.to_string());
+            warn!("Error while creating Handtracker: {err:?}");
             return;
         }
     };
@@ -139,7 +140,6 @@ fn locate_hands(
         Option<&XrReferenceSpace>,
         &XrHandBoneEntities,
     )>,
-    session: Res<OxrSession>,
     mut bone_query: Query<(
         &HandBone,
         &mut XrHandBoneRadius,
@@ -187,39 +187,46 @@ fn locate_hands(
             }
         };
         let (joints, vels) = if wants_velocities {
-            let (loc, vel) =
-                match session.locate_hand_joints_with_velocities(tracker, ref_space, time) {
-                    Ok(Some(v)) => v,
-                    Ok(None) => {
-                        clear_flags();
-                        continue;
-                    }
-                    Err(openxr::sys::Result::ERROR_EXTENSION_NOT_PRESENT) => {
-                        error!("HandTracking Extension not loaded");
-                        clear_flags();
-                        continue;
-                    }
-                    Err(err) => {
-                        warn!("Error while locating hand joints: {}", err.to_string());
-                        clear_flags();
-                        continue;
-                    }
-                };
-            (loc, Some(vel))
-        } else {
-            let space = match session.locate_hand_joints(tracker, ref_space, time) {
+            let (loc, vel) = match ref_space
+                .openxr_space()
+                .ok_or(XrResult::ERROR_HANDLE_INVALID)
+                .and_then(|space| space.relate_hand_joints(tracker, time))
+            {
                 Ok(Some(v)) => v,
                 Ok(None) => {
                     clear_flags();
                     continue;
                 }
-                Err(openxr::sys::Result::ERROR_EXTENSION_NOT_PRESENT) => {
+                Err(XrResult::ERROR_EXTENSION_NOT_PRESENT) => {
                     error!("HandTracking Extension not loaded");
                     clear_flags();
                     continue;
                 }
                 Err(err) => {
-                    warn!("Error while locating hand joints: {}", err.to_string());
+                    warn!("Error while locating hand joints: {err:?}");
+                    clear_flags();
+                    continue;
+                }
+            };
+            (loc, Some(vel))
+        } else {
+            let space = match ref_space
+                .openxr_space()
+                .ok_or(XrResult::ERROR_HANDLE_INVALID)
+                .and_then(|space| space.locate_hand_joints(tracker, time))
+            {
+                Ok(Some(v)) => v,
+                Ok(None) => {
+                    clear_flags();
+                    continue;
+                }
+                Err(XrResult::ERROR_EXTENSION_NOT_PRESENT) => {
+                    error!("HandTracking Extension not loaded");
+                    clear_flags();
+                    continue;
+                }
+                Err(err) => {
+                    warn!("Error while locating hand joints: {err:?}");
                     clear_flags();
                     continue;
                 }
@@ -247,15 +254,21 @@ fn locate_hands(
             let joint = joints[*bone as usize];
             if let Some(mut velocity) = velocity {
                 let Some(vels) = vels.as_ref() else {
-                    error!("somehow got a hand bone with an XrVelocity component, but there are no velocities");
+                    error!(
+                        "somehow got a hand bone with an XrVelocity component, but there are no velocities"
+                    );
                     continue;
                 };
                 let Some(mut vel_flags) = velocity_flags else {
-                    error!("somehow got a hand bone with an XrVelocity component, but without velocity flags");
+                    error!(
+                        "somehow got a hand bone with an XrVelocity component, but without velocity flags"
+                    );
                     continue;
                 };
                 let Some(mut xr_vel_flags) = xr_velocity_flags else {
-                    error!("somehow got a hand bone with an XrVelocity component, but without velocity flags");
+                    error!(
+                        "somehow got a hand bone with an XrVelocity component, but without velocity flags"
+                    );
                     continue;
                 };
                 let vel = vels[*bone as usize];

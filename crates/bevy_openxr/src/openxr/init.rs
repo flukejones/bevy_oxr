@@ -1,7 +1,12 @@
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use bevy_app::App;
+use bevy_app::AppExit;
 use bevy_app::Plugin;
+use bevy_ecs::message::MessageReader;
 use bevy_ecs::message::MessageWriter;
 use bevy_ecs::message::Messages;
 use bevy_ecs::resource::Resource;
@@ -10,7 +15,6 @@ use bevy_ecs::schedule::SystemCondition as _;
 use bevy_ecs::schedule::common_conditions::on_message;
 use bevy_ecs::schedule::common_conditions::resource_exists;
 use bevy_ecs::system::Commands;
-use bevy_ecs::system::Local;
 use bevy_ecs::system::Res;
 use bevy_ecs::system::ResMut;
 use bevy_ecs::world::World;
@@ -21,12 +25,15 @@ use bevy_log::info;
 use bevy_log::warn;
 use bevy_math::UVec2;
 use bevy_mod_xr::session::*;
+use bevy_mod_xr::spaces::XrPrimaryReferenceSpace;
+use bevy_render::Extract;
 use bevy_render::ExtractSchedule;
 use bevy_render::MainWorld;
 use bevy_render::Render;
 use bevy_render::RenderApp;
 use bevy_render::RenderDebugFlags;
 use bevy_render::RenderPlugin;
+use bevy_render::RenderSystems;
 use bevy_render::extract_resource::ExtractResourcePlugin;
 use bevy_render::renderer::RenderAdapter;
 use bevy_render::renderer::RenderAdapterInfo;
@@ -52,6 +59,24 @@ use super::exts::OxrEnabledExtensions;
 use super::poll_events::OxrEventHandlerExt;
 use super::poll_events::OxrEventIn;
 
+const EXIT_GPU_TIMEOUT: Duration = Duration::from_secs(5);
+
+#[derive(Resource)]
+struct DrainGpuOnExit;
+
+struct SessionDropGuard {
+    device: wgpu::Device,
+    _queue: RenderQueue,
+    retiring: Arc<AtomicBool>,
+}
+
+impl Drop for SessionDropGuard {
+    fn drop(&mut self) {
+        // openxr drops this guard after xrDestroySession returns.
+        self.retiring.store(false, Ordering::Release);
+    }
+}
+
 pub fn session_started(started: Option<Res<OxrSessionStarted>>) -> bool {
     started.is_some_and(|started| started.0)
 }
@@ -59,9 +84,11 @@ pub fn session_started(started: Option<Res<OxrSessionStarted>>) -> bool {
 pub fn should_run_frame_loop(
     started: Option<Res<OxrSessionStarted>>,
     state: Option<Res<XrState>>,
+    session: Option<Res<OxrSession>>,
 ) -> bool {
     started.is_some_and(|started| started.0)
-        && state.is_some_and(|state| *state != XrState::Stopping)
+        && state.is_some_and(|state| matches!(*state, XrState::Ready | XrState::Running))
+        && session.is_some()
 }
 
 pub fn should_render(frame_state: Option<Res<OxrFrameState>>) -> bool {
@@ -131,14 +158,7 @@ impl Plugin for OxrInitPlugin {
                             create_xr_session
                                 .run_if(state_equals(XrState::Available))
                                 .run_if(on_message::<XrCreateSessionMessage>),
-                            (
-                                destroy_xr_session,
-                                (|v: Res<XrDestroySessionRender>| {
-                                    v.0.store(true, Ordering::Relaxed);
-                                    debug!("setting destroy render session");
-                                }),
-                            )
-                                .chain()
+                            request_session_destruction
                                 .run_if(state_matches!(XrState::Exiting { .. }))
                                 .run_if(on_message::<XrDestroySessionMessage>),
                             begin_xr_session
@@ -214,37 +234,66 @@ impl Plugin for OxrInitPlugin {
     }
 
     fn finish(&self, app: &mut App) {
-        app.sub_app_mut(RenderApp).add_systems(
-            Render,
-            (
-                destroy_xr_session,
-                |v: Res<XrDestroySessionRender>, mut cmds: Commands| {
-                    v.0.store(false, Ordering::Relaxed);
-                    cmds.insert_resource(XrState::Available);
-                },
+        app.sub_app_mut(RenderApp)
+            .add_systems(ExtractSchedule, extract_app_exit)
+            .add_systems(
+                Render,
+                destroy_xr_session
+                    .in_set(XrRenderSystems::HandleEvents)
+                    .run_if(resource_exists::<OxrSession>)
+                    .run_if(
+                        resource_exists::<XrDestroySessionRender>
+                            .and_then(|v: Res<XrDestroySessionRender>| v.0.load(Ordering::Acquire)),
+                    ),
             )
-                .chain()
-                .run_if(
-                    resource_exists::<XrDestroySessionRender>
-                        .and_then(|v: Res<XrDestroySessionRender>| v.0.load(Ordering::Relaxed)),
-                ),
+            .add_systems(
+                Render,
+                drain_gpu_on_exit
+                    .after(RenderSystems::Render)
+                    .after(XrRenderSystems::PostRender)
+                    .before(RenderSystems::Cleanup)
+                    .run_if(resource_exists::<DrainGpuOnExit>),
+            );
+    }
+}
+
+fn extract_app_exit(mut exit: Extract<MessageReader<AppExit>>, mut commands: Commands) {
+    if exit.read().next().is_some() {
+        commands.insert_resource(DrainGpuOnExit);
+    }
+}
+
+fn drain_gpu_on_exit(world: &mut World) {
+    world.remove_resource::<DrainGpuOnExit>();
+    // Shutdown must retire GPU-owned image guards before the render loop stops polling.
+    if let Err(error) = world.resource::<RenderDevice>().poll(wgpu::PollType::Wait {
+        submission_index: None,
+        timeout: Some(EXIT_GPU_TIMEOUT),
+    }) {
+        error!(
+            ?error,
+            "failed to drain OpenXR graphics work during app exit"
         );
     }
 }
 
 fn detect_session_destroyed(
-    mut last_state: Local<bool>,
-    state: Res<XrDestroySessionRender>,
+    retiring: Res<XrDestroySessionRender>,
+    state: Res<XrState>,
+    session: Option<Res<OxrSession>>,
     mut sender: MessageWriter<XrSessionDestroyedMessage>,
+    mut changed: MessageWriter<XrStateChanged>,
     mut cmds: Commands,
 ) {
-    let state = state.0.load(Ordering::Relaxed);
-    if *last_state && !state {
+    if matches!(*state, XrState::Exiting { .. })
+        && session.is_none()
+        && !retiring.0.load(Ordering::Acquire)
+    {
         debug!("XrSession was fully destroyed!");
         sender.write_default();
+        changed.write(XrStateChanged(XrState::Available));
         cmds.insert_resource(XrState::Available);
     }
-    *last_state = state;
 }
 
 impl OxrInitPlugin {
@@ -372,7 +421,7 @@ pub fn handle_events(
 }
 
 fn init_xr_session(
-    device: &wgpu::Device,
+    guard: SessionDropGuard,
     instance: &OxrInstance,
     system_id: openxr::SystemId,
     chain: &mut OxrSessionCreateNextChain,
@@ -391,8 +440,11 @@ fn init_xr_session(
     OxrCurrentSessionConfig,
     OxrEnvironmentBlendModes,
 )> {
+    let device = guard.device.clone();
+    // SAFETY: The selected graphics handles belong to the retained device and queue.
+    // The session owns their guard until native destruction, including in-flight image owners.
     let (session, frame_waiter, frame_stream) =
-        unsafe { instance.create_session(system_id, graphics_info, chain)? };
+        unsafe { instance.create_session(system_id, graphics_info, chain, Box::new(guard))? };
 
     // TODO!() support other view configurations
     let available_view_configurations = instance.enumerate_view_configurations(system_id)?;
@@ -471,7 +523,7 @@ fn init_xr_session(
         mip_count: 1,
     })?;
 
-    let images = swapchain.enumerate_images(device, format, resolution)?;
+    let images = swapchain.enumerate_images(&device, format, resolution)?;
 
     let available_blend_modes =
         instance.enumerate_environment_blend_modes(system_id, view_configuration_type)?;
@@ -503,7 +555,11 @@ pub fn create_xr_session(world: &mut World) {
     let session_create_info = world.non_send::<SessionGraphicsCreateInfo>();
     let system_id = world.resource::<OxrSystemId>();
     match init_xr_session(
-        device.wgpu_device(),
+        SessionDropGuard {
+            device: device.wgpu_device().clone(),
+            _queue: world.resource::<RenderQueue>().clone(),
+            retiring: world.resource::<XrDestroySessionRender>().0.clone(),
+        },
         instance,
         **system_id,
         &mut chain,
@@ -521,7 +577,7 @@ pub fn create_xr_session(world: &mut World) {
         )) => {
             world.insert_resource(session.clone());
             world.insert_resource(frame_waiter);
-            world.insert_resource(images);
+            world.insert_resource(images.clone());
             world.insert_resource(graphics_info);
             world.insert_resource(OxrRenderResources {
                 session,
@@ -536,22 +592,40 @@ pub fn create_xr_session(world: &mut World) {
             });
             world.insert_resource(blend_modes);
         }
-        Err(e) => error!("Failed to initialize XrSession: {e}"),
+        Err(e) => {
+            error!("Failed to initialize XrSession: {e}");
+            world.insert_non_send(chain);
+            return;
+        }
     }
     world.insert_non_send(chain);
     world.run_schedule(XrSessionCreated);
     world.write_message(XrSessionCreatedMessage);
 }
 
+fn request_session_destruction(world: &mut World) {
+    world
+        .resource::<XrDestroySessionRender>()
+        .0
+        .store(true, Ordering::Release);
+    destroy_xr_session(world);
+}
+
+/// Removes this world's session owners; native destruction waits for all image and space owners.
 pub fn destroy_xr_session(world: &mut World) {
     world.run_schedule(XrPreDestroySession);
+    world.remove_resource::<XrPrimaryReferenceSpace>();
+    world.insert_resource(OxrSessionStarted(false));
+    world.remove_resource::<OxrFrameState>();
+    world.insert_resource(OxrViews::default());
     world.remove_resource::<OxrSession>();
     world.remove_resource::<OxrFrameWaiter>();
     world.remove_resource::<OxrFrameStream>();
     world.remove_resource::<OxrSwapchain>();
     world.remove_resource::<OxrSwapchainImages>();
     world.remove_resource::<OxrCurrentSessionConfig>();
-    world.insert_resource(XrState::Available);
+    world.remove_resource::<OxrRenderResources>();
+    world.remove_resource::<OxrEnvironmentBlendModes>();
 }
 
 pub fn begin_xr_session(world: &mut World) {

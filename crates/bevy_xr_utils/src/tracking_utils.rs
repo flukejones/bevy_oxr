@@ -16,7 +16,7 @@ use bevy_mod_openxr::{
     openxr_session_available, openxr_session_running,
     resources::{OxrFrameState, OxrInstance, Pipelined},
     session::OxrSession,
-    spaces::OxrSpaceLocationFlags,
+    spaces::{OxrSpaceExt, OxrSpaceLocationFlags},
 };
 use bevy_mod_xr::{
     session::{XrSessionCreated, XrTracker, XrTrackingRoot},
@@ -105,7 +105,6 @@ fn update_stage(
 struct HeadXRSpace(XrReferenceSpace);
 
 fn update_head_transforms(
-    session: Res<OxrSession>,
     default_ref_space: Res<XrPrimaryReferenceSpace>,
     pipelined: Option<Res<Pipelined>>,
     frame_state: Res<OxrFrameState>,
@@ -121,9 +120,13 @@ fn update_head_transforms(
         } else {
             frame_state.predicted_display_time
         };
-        let space_location = session.locate_space(&space.0, ref_space, time);
+        let space_location = space
+            .0
+            .openxr_space()
+            .zip(ref_space.openxr_space())
+            .and_then(|(space, base)| space.locate(base, time).ok());
 
-        if let Ok(space_location) = space_location {
+        if let Some(space_location) = space_location {
             let flags = OxrSpaceLocationFlags(space_location.location_flags);
             if flags.pos_valid() {
                 transform.translation = space_location.pose.position.to_vec3();

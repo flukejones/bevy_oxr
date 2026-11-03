@@ -7,7 +7,7 @@ use bevy_derive::Deref;
 use bevy_ecs::resource::Resource;
 use openxr::AnyGraphics;
 
-use crate::graphics::{graphics_match, GraphicsExt, GraphicsType, GraphicsWrap};
+use crate::graphics::{GraphicsExt, GraphicsType, GraphicsWrap, graphics_match};
 
 /// Graphics agnostic wrapper around [openxr::Session].
 ///
@@ -61,10 +61,10 @@ impl OxrSession {
     ///
     /// Calls [`create_swapchain`](openxr::Session::create_swapchain) internally.
     pub fn create_swapchain(&self, info: SwapchainCreateInfo) -> Result<OxrSwapchain> {
-        Ok(OxrSwapchain(graphics_match!(
+        Ok(graphics_match!(
             &self.1;
-            session => session.create_swapchain(&info.try_into()?)? => OxrSwapchain
-        )))
+            session => OxrSwapchain::from_inner(session.create_swapchain(&info.try_into()?)?)
+        ))
     }
 
     /// Creates a passthrough.

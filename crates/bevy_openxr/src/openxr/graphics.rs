@@ -3,7 +3,10 @@
 #[cfg(feature = "vulkan")]
 pub mod vulkan;
 
-use std::{any::TypeId, ffi::CStr};
+use std::{
+    any::{Any, TypeId},
+    ffi::CStr,
+};
 
 use bevy_ecs::resource::Resource;
 use bevy_math::UVec2;
@@ -15,6 +18,11 @@ use crate::{
 };
 
 /// This is an extension trait to the [`Graphics`](openxr::Graphics) trait and is how the graphics API should be interacted with.
+///
+/// # Safety
+/// Backends must select the runtime-required native device and use the same submission
+/// queue for wgpu and OpenXR. Imported image destruction must release only retained
+/// application references, after the supplied native-owner callback can safely run.
 pub unsafe trait GraphicsExt: openxr::Graphics {
     /// Wrap the graphics specific type into the [GraphicsWrap] enum
     fn wrap<T: GraphicsType>(item: T::Inner<Self>) -> GraphicsWrap<T>;
@@ -28,12 +36,15 @@ pub unsafe trait GraphicsExt: openxr::Graphics {
     ///
     /// # Safety
     ///
-    /// The `image` argument must be a valid handle.
+    /// `image` must belong to `device`, with the negotiated format, extent, two array
+    /// layers, one mip and one sample. `owner` must retain its native swapchain until
+    /// the HAL releases the image. GPU access is restricted to acquired, waited frames.
     unsafe fn to_wgpu_img(
         image: Self::SwapchainImage,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         resolution: UVec2,
+        owner: wgpu_hal::DropCallback,
     ) -> Result<wgpu::Texture>;
     /// Initialize graphics for this backend and return a [`WgpuGraphics`] for bevy and an API specific [Self::SessionCreateInfo] for openxr
     fn init_graphics(
@@ -42,11 +53,17 @@ pub unsafe trait GraphicsExt: openxr::Graphics {
         system_id: openxr::SystemId,
         cfg: Option<&OxrManualGraphicsConfig>,
     ) -> Result<(WgpuGraphics, Self::SessionCreateInfo)>;
+    /// Creates a native session whose drop guard retains its graphics resources through destruction.
+    ///
+    /// # Safety
+    /// The binding handles must belong to the device and queue retained by `drop_guard`.
+    /// Implementations must transfer that guard to the native session owner.
     unsafe fn create_session(
         instance: &openxr::Instance,
         system_id: openxr::SystemId,
         info: &Self::SessionCreateInfo,
         session_create_info_chain: &mut OxrSessionCreateNextChain,
+        drop_guard: Box<dyn Any + Send + Sync>,
     ) -> openxr::Result<(Session<Self>, FrameWaiter, FrameStream<Self>)>;
     fn init_fallback_graphics(
         app_info: &AppInfo,

@@ -2,7 +2,7 @@ use std::mem;
 
 use bevy_ecs::world::World;
 use bevy_mod_xr::spaces::{XrPrimaryReferenceSpace, XrSpace};
-use openxr::{sys, CompositionLayerFlags, Fovf, Posef, Rect2Di};
+use openxr::{CompositionLayerFlags, Fovf, Posef, Rect2Di, sys};
 
 use crate::graphics::graphics_match;
 use crate::resources::*;
@@ -30,7 +30,9 @@ impl LayerProvider for ProjectionLayer {
             },
         };
 
-        if openxr_views.len() < 2 {
+        if !openxr_views.flags.contains(
+            openxr::ViewStateFlags::ORIENTATION_VALID | openxr::ViewStateFlags::POSITION_VALID,
+        ) {
             return None;
         }
 
@@ -40,8 +42,8 @@ impl LayerProvider for ProjectionLayer {
                 .space(stage)
                 .views(&[
                     CompositionLayerProjectionView::new()
-                        .pose(openxr_views.0[0].pose)
-                        .fov(openxr_views.0[0].fov)
+                        .pose(openxr_views.views[0].pose)
+                        .fov(openxr_views.views[0].fov)
                         .sub_image(
                             SwapchainSubImage::new()
                                 .swapchain(swapchain)
@@ -49,8 +51,8 @@ impl LayerProvider for ProjectionLayer {
                                 .image_rect(rect),
                         ),
                     CompositionLayerProjectionView::new()
-                        .pose(openxr_views.0[1].pose)
-                        .fov(openxr_views.0[1].fov)
+                        .pose(openxr_views.views[1].pose)
+                        .fov(openxr_views.views[1].fov)
                         .sub_image(
                             SwapchainSubImage::new()
                                 .swapchain(swapchain)
@@ -63,7 +65,7 @@ impl LayerProvider for ProjectionLayer {
 }
 
 impl LayerProvider for PassthroughLayer {
-    fn get(&self, world: &World) -> Option<Box<dyn CompositionLayer<'_>>> {
+    fn get<'a>(&'a self, world: &'a World) -> Option<Box<dyn CompositionLayer<'a> + 'a>> {
         Some(Box::new(
             CompositionLayerPassthroughFB::new()
                 .layer_handle(world.get_resource::<OxrPassthroughLayerFB>()?)
@@ -99,7 +101,7 @@ impl<'a> SwapchainSubImage<'a> {
     #[inline]
     pub fn swapchain(mut self, value: &'a OxrSwapchain) -> Self {
         graphics_match!(
-            &value.0;
+            &*value.0;
             swap => self.inner.swapchain = swap.as_raw()
         );
         self.swapchain = Some(value);
@@ -178,12 +180,28 @@ pub unsafe trait CompositionLayer<'a> {
     fn swapchain(&self) -> Option<&'a OxrSwapchain>;
     fn header(&self) -> &sys::CompositionLayerBaseHeader;
 }
-#[derive(Clone)]
+/// An owned native view array borrowing its swapchain and reference-space lifetimes.
 pub struct CompositionLayerProjection<'a> {
     inner: sys::CompositionLayerProjection,
     swapchain: Option<&'a OxrSwapchain>,
+    _space: Option<&'a XrSpace>,
     views: Vec<sys::CompositionLayerProjectionView>,
 }
+
+impl Clone for CompositionLayerProjection<'_> {
+    fn clone(&self) -> Self {
+        let views = self.views.clone();
+        let mut inner = self.inner;
+        inner.views = views.as_ptr();
+        Self {
+            inner,
+            swapchain: self.swapchain,
+            _space: self._space,
+            views,
+        }
+    }
+}
+
 impl<'a> CompositionLayerProjection<'a> {
     #[inline]
     pub fn new() -> Self {
@@ -193,6 +211,7 @@ impl<'a> CompositionLayerProjection<'a> {
                 ..unsafe { mem::zeroed() }
             },
             swapchain: None,
+            _space: None,
             views: Vec::new(),
         }
     }
@@ -210,12 +229,17 @@ impl<'a> CompositionLayerProjection<'a> {
         self
     }
     #[inline]
-    pub fn space(mut self, value: &XrSpace) -> Self {
-        self.inner.space = value.as_raw_openxr_space();
+    pub fn space(mut self, value: &'a XrSpace) -> Self {
+        self.inner.space = value
+            .openxr_space()
+            .expect("OpenXR layer requires an OpenXR space")
+            .as_raw();
+        self._space = Some(value);
         self
     }
     #[inline]
     pub fn views(mut self, value: &[CompositionLayerProjectionView<'a>]) -> Self {
+        self.swapchain = value.first().and_then(|view| view.swapchain);
         self.views = value.iter().map(|view| view.inner).collect();
         self.inner.views = self.views.as_slice().as_ptr() as *const _ as _;
         self.inner.view_count = self.views.len() as u32;
@@ -236,16 +260,18 @@ impl Default for CompositionLayerProjection<'_> {
         Self::new()
     }
 }
-pub struct CompositionLayerPassthroughFB {
+/// A native passthrough layer borrowing the lifetime of its owning extension handle.
+pub struct CompositionLayerPassthroughFB<'a> {
     inner: sys::CompositionLayerPassthroughFB,
+    _owner: Option<&'a OxrPassthroughLayerFB>,
 }
-impl Default for CompositionLayerPassthroughFB {
+impl Default for CompositionLayerPassthroughFB<'_> {
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl CompositionLayerPassthroughFB {
+impl<'a> CompositionLayerPassthroughFB<'a> {
     #[inline]
     pub const fn new() -> Self {
         Self {
@@ -253,11 +279,13 @@ impl CompositionLayerPassthroughFB {
                 ty: openxr::sys::CompositionLayerPassthroughFB::TYPE,
                 ..unsafe { mem::zeroed() }
             },
+            _owner: None,
         }
     }
     #[inline]
-    pub fn layer_handle(mut self, layer_handle: &OxrPassthroughLayerFB) -> Self {
+    pub fn layer_handle(mut self, layer_handle: &'a OxrPassthroughLayerFB) -> Self {
         self.inner.layer_handle = *layer_handle.inner();
+        self._owner = Some(layer_handle);
         self
     }
     #[inline]
@@ -266,12 +294,34 @@ impl CompositionLayerPassthroughFB {
         self
     }
 }
-unsafe impl<'a> CompositionLayer<'a> for CompositionLayerPassthroughFB {
+unsafe impl<'a> CompositionLayer<'a> for CompositionLayerPassthroughFB<'a> {
     fn swapchain(&self) -> Option<&'a OxrSwapchain> {
         None
     }
 
     fn header(&self) -> &sys::CompositionLayerBaseHeader {
         unsafe { mem::transmute(&self.inner) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CompositionLayerProjection, CompositionLayerProjectionView};
+    use openxr::Posef;
+
+    #[test]
+    fn cloned_projection_keeps_its_native_view_storage_after_the_original_drops() {
+        let original = CompositionLayerProjection::new()
+            .views(&[CompositionLayerProjectionView::new().pose(Posef::IDENTITY)]);
+        let cloned = original.clone();
+        assert_ne!(
+            original.as_raw().views,
+            cloned.as_raw().views,
+            "independent layer owners must not share the original Vec allocation"
+        );
+        drop(original);
+        // SAFETY: The clone retains the view array addressed by its native layer header.
+        let view = unsafe { &*cloned.as_raw().views };
+        assert_eq!(view.pose, Posef::IDENTITY);
     }
 }

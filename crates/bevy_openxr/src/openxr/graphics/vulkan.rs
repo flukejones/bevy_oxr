@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::ffi::{CStr, CString, c_void};
 use std::str::FromStr;
 
@@ -6,7 +7,7 @@ use bevy_log::{debug, error};
 use bevy_math::UVec2;
 use openxr::sys::Handle as _;
 use openxr::{Version, sys};
-use wgpu::{wgt, ExperimentalFeatures, InstanceFlags, Limits, MemoryBudgetThresholds, TextureUses};
+use wgpu::{ExperimentalFeatures, InstanceFlags, Limits, MemoryBudgetThresholds, TextureUses, wgt};
 use wgpu_hal::Api;
 use wgpu_hal::api::Vulkan;
 
@@ -51,6 +52,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         resolution: UVec2,
+        owner: wgpu_hal::DropCallback,
     ) -> Result<wgpu::Texture> {
         let color_image = vk::Image::from_raw(color_image);
         let wgpu_hal_texture = unsafe {
@@ -74,11 +76,11 @@ unsafe impl GraphicsExt for openxr::Vulkan {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: TextureUses::COLOR_TARGET | TextureUses::COPY_DST,
+                    usage: TextureUses::COLOR_TARGET | TextureUses::RESOURCE,
                     memory_flags: wgpu_hal::MemoryFlags::empty(),
                     view_formats: vec![],
                 },
-                None,
+                Some(owner),
                 wgpu_hal::vulkan::TextureMemory::External,
             )
         };
@@ -96,10 +98,11 @@ unsafe impl GraphicsExt for openxr::Vulkan {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 },
-                TextureUses::UNINITIALIZED
+                TextureUses::UNINITIALIZED,
             )
         };
         Ok(texture)
@@ -186,6 +189,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
         system_id: openxr::SystemId,
         info: &Self::SessionCreateInfo,
         session_create_info_chain: &mut OxrSessionCreateNextChain,
+        drop_guard: Box<dyn Any + Send + Sync>,
     ) -> openxr::Result<(
         openxr::Session<Self>,
         openxr::FrameWaiter,
@@ -209,7 +213,9 @@ unsafe impl GraphicsExt for openxr::Vulkan {
         };
         let mut out = sys::Session::NULL;
         cvt(unsafe { (instance.fp().create_session)(instance.as_raw(), &info, &mut out) })?;
-        Ok(unsafe { openxr::Session::from_raw(instance.clone(), out, Box::new(())) })
+        // SAFETY: Native creation returned a new session for this binding. The supplied
+        // guard retains its graphics device and queue until xrDestroySession completes.
+        Ok(unsafe { openxr::Session::from_raw(instance.clone(), out, drop_guard) })
     }
 
     fn init_fallback_graphics(

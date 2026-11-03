@@ -4,6 +4,9 @@ use bevy_log::error;
 use bevy_math::UVec2;
 use bevy_render::RenderApp;
 use bevy_render::extract_resource::ExtractResource;
+use bevy_render::render_resource::TextureView;
+use openxr::sys;
+use std::{any::Any, array::from_fn, ptr, sync::Arc};
 
 use crate::error::OxrError;
 use crate::graphics::*;
@@ -137,12 +140,14 @@ impl OxrInstance {
     ///
     /// # Safety
     ///
-    /// `info` must contain valid handles for the graphics api
+    /// `info` must contain valid graphics handles, retained by `drop_guard` until
+    /// native session destruction. All handles must belong to the selected device and queue.
     pub unsafe fn create_session(
         &self,
         system_id: openxr::SystemId,
         info: SessionGraphicsCreateInfo,
         chain: &mut OxrSessionCreateNextChain,
+        drop_guard: Box<dyn Any + Send + Sync>,
     ) -> OxrResult<(OxrSession, OxrFrameWaiter, OxrFrameStream)> {
         if !info.0.using_graphics_of_val(&self.1) {
             return OxrResult::Err(OxrError::GraphicsBackendMismatch {
@@ -154,7 +159,7 @@ impl OxrInstance {
         graphics_match!(
             info.0;
             info => {
-                let (session, frame_waiter, frame_stream) = unsafe { Api::create_session(self,system_id, &info,chain)? };
+                let (session, frame_waiter, frame_stream) = unsafe { Api::create_session(self,system_id, &info,chain,drop_guard)? };
                 Ok((session.into(), OxrFrameWaiter(frame_waiter), OxrFrameStream(Api::wrap(frame_stream))))
             }
         )
@@ -231,7 +236,13 @@ pub struct OxrFrameWaiter(pub openxr::FrameWaiter);
 
 /// Graphics agnostic wrapper around [openxr::Swapchain]
 #[derive(Resource)]
-pub struct OxrSwapchain(pub GraphicsWrap<Self>);
+pub struct OxrSwapchain(pub(crate) Arc<GraphicsWrap<Self>>, SwapchainImageState);
+
+enum SwapchainImageState {
+    Idle,
+    Acquired,
+    Waited,
+}
 
 impl GraphicsType for OxrSwapchain {
     type Inner<G: GraphicsExt> = openxr::Swapchain<G>;
@@ -241,37 +252,70 @@ impl OxrSwapchain {
     /// Creates a new [`OxrSwapchain`] from an [`openxr::Swapchain`].
     /// In the majority of cases, you should use [`create_swapchain`](OxrSession::create_swapchain) instead.
     pub fn from_inner<G: GraphicsExt>(swapchain: openxr::Swapchain<G>) -> Self {
-        Self(G::wrap(swapchain))
+        Self(Arc::new(G::wrap(swapchain)), SwapchainImageState::Idle)
     }
 
     /// Determine the index of the next image to render to in the swapchain image array.
     ///
     /// Calls [`acquire_image`](openxr::Swapchain::acquire_image) internally.
     pub fn acquire_image(&mut self) -> OxrResult<u32> {
+        if !matches!(self.1, SwapchainImageState::Idle) {
+            return Err(sys::Result::ERROR_CALL_ORDER_INVALID.into());
+        }
+        let mut index = 0;
         graphics_match!(
-            &mut self.0;
-            swap => Ok(swap.acquire_image()?)
-        )
+            &*self.0;
+            swap => {
+                // SAFETY: The retained native owner keeps this session and swapchain alive;
+                // this resource exclusively serializes acquisition, wait and release.
+                xr_result(unsafe { (swap.instance().fp().acquire_swapchain_image)(swap.as_raw(), ptr::null(), &mut index) })?;
+            }
+        );
+        self.1 = SwapchainImageState::Acquired;
+        Ok(index)
     }
 
     /// Wait for the compositor to finish reading from the oldest unwaited acquired image.
     ///
     /// Calls [`wait_image`](openxr::Swapchain::wait_image) internally.
     pub fn wait_image(&mut self, timeout: openxr::Duration) -> OxrResult<()> {
+        if !matches!(self.1, SwapchainImageState::Acquired) {
+            return Err(sys::Result::ERROR_CALL_ORDER_INVALID.into());
+        }
+        let info = sys::SwapchainImageWaitInfo {
+            ty: sys::SwapchainImageWaitInfo::TYPE,
+            next: ptr::null(),
+            timeout,
+        };
         graphics_match!(
-            &mut self.0;
-            swap => Ok(swap.wait_image(timeout)?)
-        )
+            &*self.0;
+            swap => {
+                // SAFETY: Acquisition succeeded and this resource exclusively owns its protocol state.
+                let result = unsafe { (swap.instance().fp().wait_swapchain_image)(swap.as_raw(), &info) };
+                if result == sys::Result::TIMEOUT_EXPIRED { return Err(result.into()); }
+                xr_result(result)?;
+            }
+        );
+        self.1 = SwapchainImageState::Waited;
+        Ok(())
     }
 
     /// Release the oldest acquired image.
     ///
     /// Calls [`release_image`](openxr::Swapchain::release_image) internally.
     pub fn release_image(&mut self) -> OxrResult<()> {
+        if !matches!(self.1, SwapchainImageState::Waited) {
+            return Err(sys::Result::ERROR_CALL_ORDER_INVALID.into());
+        }
         graphics_match!(
-            &mut self.0;
-            swap => Ok(swap.release_image()?)
-        )
+            &*self.0;
+            swap => {
+                // SAFETY: Wait succeeded; the caller submitted graphics work before release.
+                xr_result(unsafe { (swap.instance().fp().release_swapchain_image)(swap.as_raw(), ptr::null()) })?;
+            }
+        );
+        self.1 = SwapchainImageState::Idle;
+        Ok(())
     }
 
     /// Enumerates swapchain images and converts them to wgpu [`Texture`](wgpu::Texture)s.
@@ -284,29 +328,68 @@ impl OxrSwapchain {
         resolution: UVec2,
     ) -> OxrResult<OxrSwapchainImages> {
         graphics_match!(
-            &self.0;
+            &*self.0;
             swap => {
-                let mut images = vec![];
-                for image in swap.enumerate_images()? {
-                    unsafe {
-                        images.push(Api::to_wgpu_img(image, device, format, resolution)?);
-                    }
+                let native = swap.enumerate_images()?;
+                let mut images = Vec::with_capacity(native.len());
+                for image in native {
+                    let owner = Arc::clone(&self.0);
+                    // SAFETY: Runtime images belong to this retained swapchain and device.
+                    // The HAL drop guard retains their native owner through every texture view
+                    // and queued GPU use, including session teardown.
+                    let texture = unsafe { Api::to_wgpu_img(image, device, format, resolution, Box::new(move || drop(owner)))? };
+                    // The FFI import's drop guard is shared by both cached eye views.
+                    images.push(from_fn(|index| texture.create_view(&wgpu::TextureViewDescriptor {
+                        dimension: Some(wgpu::TextureViewDimension::D2),
+                        array_layer_count: Some(1), base_array_layer: index as u32,
+                        ..Default::default()
+                    }).into()));
                 }
-                Ok(OxrSwapchainImages(images.leak()))
+                Ok(OxrSwapchainImages(images.into()))
             }
         )
     }
 }
 
-/// Stores the generated swapchain images.
-#[derive(Debug, Deref, Resource, Clone, Copy, ExtractResource)]
+fn xr_result(result: sys::Result) -> openxr::Result<()> {
+    if result.into_raw() < 0 {
+        Err(result)
+    } else {
+        Ok(())
+    }
+}
+
+/// Cached stereo views of runtime images, sharing native ownership through GPU completion.
+#[derive(Debug, Deref, Resource, Clone, ExtractResource)]
 #[extract_app(RenderApp)]
-pub struct OxrSwapchainImages(pub &'static [wgpu::Texture]);
+pub struct OxrSwapchainImages(pub Arc<[[TextureView; 2]]>);
 
 /// Stores the latest generated [OxrViews]
-#[derive(Clone, Resource, ExtractResource, Deref, DerefMut, Default)]
+#[derive(Clone, Resource, ExtractResource)]
 #[extract_app(RenderApp)]
-pub struct OxrViews(pub Vec<openxr::View>);
+pub struct OxrViews {
+    /// Stereo poses and fields of view at the last requested display time.
+    pub views: [openxr::View; 2],
+    /// Validity and tracking from the latest attempt; empty after a location error.
+    pub flags: openxr::ViewStateFlags,
+}
+
+impl Default for OxrViews {
+    fn default() -> Self {
+        Self {
+            views: [openxr::View {
+                pose: openxr::Posef::IDENTITY,
+                fov: openxr::Fovf {
+                    angle_left: 0.0,
+                    angle_right: 0.0,
+                    angle_up: 0.0,
+                    angle_down: 0.0,
+                },
+            }; 2],
+            flags: openxr::ViewStateFlags::EMPTY,
+        }
+    }
+}
 
 /// Wrapper around [openxr::SystemId] to allow it to be stored as a resource.
 #[derive(Debug, Copy, Clone, Deref, Default, Eq, PartialEq, Ord, PartialOrd, Hash, Resource)]

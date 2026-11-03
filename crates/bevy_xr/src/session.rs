@@ -43,7 +43,8 @@ pub struct XrSessionCreatedMessage;
 #[derive(Message, Clone, Copy, Default)]
 pub struct XrDestroySessionMessage;
 
-/// Resource flag thats inserted into the world and extracted to the render world to inform any session resources in the render world to drop.
+/// True while a requested session destruction still has native or in-flight GPU owners.
+/// Backends clear it only after the native session is destroyed.
 #[derive(Resource, Clone, Default)]
 pub struct XrDestroySessionRender(pub Arc<AtomicBool>);
 

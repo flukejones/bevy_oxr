@@ -1,7 +1,6 @@
 use bevy_app::{App, Plugin, PostUpdate};
 use bevy_camera::{Camera, ManualTextureViewHandle, Projection, RenderTarget};
 use bevy_ecs::{
-    change_detection::DetectChanges as _,
     entity::Entity,
     schedule::{IntoScheduleConfigs as _, SystemSet},
     system::{Commands, Query, Res, ResMut},
@@ -12,6 +11,7 @@ use bevy_render::{
     Render, RenderApp,
     extract_resource::ExtractResourcePlugin,
     pipelined_rendering::PipelinedRenderingPlugin,
+    render_resource::TextureView,
     texture::{ManualTextureView, ManualTextureViews},
     view::ExtractedView,
 };
@@ -20,17 +20,19 @@ use bevy_mod_xr::{
     camera::{Fov, XrCamera, XrProjection, XrViewInit, calculate_projection},
     session::{
         XrFirst, XrHandleEvents, XrPreDestroySession, XrRenderSystems, XrRootTransform,
-        XrSessionCreated,
+        XrSessionCreated, XrState,
     },
     spaces::XrPrimaryReferenceSpace,
 };
 use bevy_transform::{TransformSystems, components::Transform};
-use openxr::ViewStateFlags;
+use openxr::{ViewStateFlags, sys};
+use std::ptr;
 
 use crate::{helper_traits::ToTransform as _, init::should_run_frame_loop, resources::*};
 use crate::{layer_builder::ProjectionLayer, session::OxrSession};
 
 use super::environment_blend_mode::OxrEnvironmentBlendModes;
+use crate::spaces::OxrSpaceExt;
 
 #[derive(Debug, Hash, PartialEq, Eq, Clone, Copy, SystemSet)]
 pub struct OxrRenderBegin;
@@ -80,7 +82,6 @@ impl Plugin for OxrRenderPlugin {
         app.add_systems(
             XrFirst,
             update_cameras
-                .run_if(should_run_frame_loop)
                 .after(OxrWaitFrameSystem)
                 .in_set(XrHandleEvents::FrameLoop),
         )
@@ -137,8 +138,10 @@ pub fn clean_views(
     mut commands: Commands,
     cam_query: Query<(Entity, &XrCamera)>,
 ) {
-    for (e, cam) in &cam_query {
-        manual_texture_views.remove(&ManualTextureViewHandle(XR_TEXTURE_INDEX + cam.0));
+    for index in 0..2 {
+        manual_texture_views.remove(&ManualTextureViewHandle(XR_TEXTURE_INDEX + index));
+    }
+    for (e, _) in &cam_query {
         commands.entity(e).despawn();
     }
 }
@@ -149,19 +152,27 @@ pub fn init_views<const SPAWN_CAMERAS: bool>(
     swapchain_images: Res<OxrSwapchainImages>,
     mut commands: Commands,
 ) {
-    let temp_tex = swapchain_images.first().unwrap();
-    // this for loop is to easily add support for quad or mono views in the future.
+    let temp_views = swapchain_images
+        .first()
+        .expect("a stereo swapchain has images");
     for index in 0..2 {
         let _span = debug_span!("xr_init_view").entered();
         info!("XrCamera resolution: {}", graphics_info.resolution);
-        let view_handle =
-            add_texture_view(&mut manual_texture_views, temp_tex, &graphics_info, index);
+        let view_handle = add_texture_view(
+            &mut manual_texture_views,
+            &temp_views[index as usize],
+            &graphics_info,
+            index,
+        );
         if SPAWN_CAMERAS {
             commands.spawn((
+                Camera {
+                    is_active: false,
+                    ..Default::default()
+                },
                 RenderTarget::TextureView(view_handle),
                 XrCamera(index),
                 Projection::custom(XrProjection::default()),
-                // NoFrustumCulling,
             ));
         }
     }
@@ -173,16 +184,22 @@ pub fn wait_frame(mut frame_waiter: ResMut<OxrFrameWaiter>, mut commands: Comman
 }
 
 pub fn update_cameras(
-    frame_state: Res<OxrFrameState>,
+    frame_state: Option<Res<OxrFrameState>>,
+    started: Option<Res<OxrSessionStarted>>,
+    state: Option<Res<XrState>>,
+    session: Option<Res<OxrSession>>,
     mut cameras: Query<(&mut Camera, &mut RenderTarget, &XrCamera)>,
 ) {
-    for (_, mut target, xr_camera) in &mut cameras {
-        *target =
-            RenderTarget::TextureView(ManualTextureViewHandle(XR_TEXTURE_INDEX + xr_camera.0));
-    }
-    if frame_state.is_changed() {
-        for (mut camera, _, _) in &mut cameras {
-            camera.is_active = frame_state.should_render
+    let active = should_run_frame_loop(started, state, session)
+        && frame_state.is_some_and(|frame| frame.should_render);
+    for (mut camera, mut target, xr_camera) in &mut cameras {
+        let handle = ManualTextureViewHandle(XR_TEXTURE_INDEX + xr_camera.0);
+        // The FFI target uses one manual-view handle; unchanged targets need no camera preparation.
+        if !matches!(&*target, RenderTarget::TextureView(current) if *current == handle) {
+            *target = RenderTarget::TextureView(handle);
+        }
+        if camera.is_active != active {
+            camera.is_active = active;
         }
     }
 }
@@ -202,40 +219,52 @@ pub fn locate_views(
     } else {
         frame_state.predicted_display_time
     };
-    let Ok((flags, xr_views)) = session
-        .locate_views(
-            openxr::ViewConfigurationType::PRIMARY_STEREO,
-            time,
-            &ref_space,
-        )
-        .inspect_err(|err| warn!("failed to locate views: {err}"))
-    else {
+    openxr_views.flags = ViewStateFlags::EMPTY;
+    let Some(base) = ref_space.openxr_space() else {
         return;
     };
-
-    match (
-        flags & ViewStateFlags::ORIENTATION_VALID == ViewStateFlags::ORIENTATION_VALID,
-        flags & ViewStateFlags::POSITION_VALID == ViewStateFlags::POSITION_VALID,
-    ) {
-        (true, true) => *openxr_views = OxrViews(xr_views),
-        (true, false) => {
-            for (i, view) in openxr_views.iter_mut().enumerate() {
-                let Some(xr_view) = xr_views.get(i) else {
-                    break;
-                };
-                view.pose.orientation = xr_view.pose.orientation;
-            }
-        }
-        (false, true) => {
-            for (i, view) in openxr_views.iter_mut().enumerate() {
-                let Some(xr_view) = xr_views.get(i) else {
-                    break;
-                };
-                view.pose.position = xr_view.pose.position;
-            }
-        }
-        (false, false) => {}
+    let info = sys::ViewLocateInfo {
+        ty: sys::ViewLocateInfo::TYPE,
+        next: ptr::null(),
+        view_configuration_type: openxr::ViewConfigurationType::PRIMARY_STEREO,
+        display_time: time,
+        space: base.as_raw(),
+    };
+    let mut state = sys::ViewState::out(ptr::null_mut());
+    let mut views = [sys::View::out(ptr::null_mut()); 2];
+    let mut count = 0;
+    // SAFETY: Stereo storage has two correctly initialized output headers. The retained
+    // session and reference space remain alive for this call. Only valid pose fields
+    // and always-initialized FOVs are read after successful output of exactly two views.
+    let result = unsafe {
+        (session.instance().fp().locate_views)(
+            session.as_raw(),
+            &info,
+            state.as_mut_ptr(),
+            2,
+            &mut count,
+            views.as_mut_ptr().cast(),
+        )
+    };
+    if result.into_raw() < 0 || count != 2 {
+        warn!("failed to locate stereo views: {result:?}, count {count}");
+        return;
     }
+    let flags = unsafe { (*state.as_ptr()).view_state_flags };
+    for (view, native) in openxr_views.views.iter_mut().zip(&views) {
+        let native = native.as_ptr();
+        // SAFETY: Success initializes FOV; pose components are read only under their validity flags.
+        unsafe {
+            view.fov = *ptr::addr_of!((*native).fov);
+            if flags.contains(ViewStateFlags::ORIENTATION_VALID) {
+                view.pose.orientation = *ptr::addr_of!((*native).pose.orientation);
+            }
+            if flags.contains(ViewStateFlags::POSITION_VALID) {
+                view.pose.position = *ptr::addr_of!((*native).pose.position);
+            }
+        }
+    }
+    openxr_views.flags = flags;
 }
 
 pub fn update_views(
@@ -243,7 +272,7 @@ pub fn update_views(
     views: ResMut<OxrViews>,
 ) {
     for (mut transform, mut projection, camera) in query.iter_mut() {
-        let Some(view) = views.get(camera.0 as usize) else {
+        let Some(view) = views.views.get(camera.0 as usize) else {
             continue;
         };
         let projection = match projection.as_mut() {
@@ -272,7 +301,7 @@ pub fn update_views_render_world(
     mut query: Query<(&mut ExtractedView, &XrCamera)>,
 ) {
     for (mut extracted_view, camera) in query.iter_mut() {
-        let Some(view) = views.get(camera.0 as usize) else {
+        let Some(view) = views.views.get(camera.0 as usize) else {
             continue;
         };
         extracted_view.world_from_view = root.0.mul_transform(view.pose.to_transform());
@@ -292,11 +321,16 @@ pub fn insert_texture_views(
         return;
     }
     let index = swapchain.acquire_image().expect("Failed to acquire image");
-    let image = &swapchain_images[index as usize];
+    let views = &swapchain_images[index as usize];
 
     for i in 0..2 {
         let _span = debug_span!("xr_insert_texture_view").entered();
-        add_texture_view(&mut manual_texture_views, image, &graphics_info, i);
+        add_texture_view(
+            &mut manual_texture_views,
+            &views[i as usize],
+            &graphics_info,
+            i,
+        );
     }
 }
 
@@ -310,18 +344,12 @@ pub fn wait_image(mut swapchain: ResMut<OxrSwapchain>, state: Res<OxrFrameState>
 
 pub fn add_texture_view(
     manual_texture_views: &mut ManualTextureViews,
-    texture: &wgpu::Texture,
+    view: &TextureView,
     info: &OxrCurrentSessionConfig,
     index: u32,
 ) -> ManualTextureViewHandle {
-    let view = texture.create_view(&wgpu::TextureViewDescriptor {
-        dimension: Some(wgpu::TextureViewDimension::D2),
-        array_layer_count: Some(1),
-        base_array_layer: index,
-        ..Default::default()
-    });
     let view = ManualTextureView {
-        texture_view: view.into(),
+        texture_view: view.clone(),
         size: info.resolution,
         view_format: info.format,
     };

@@ -2,7 +2,14 @@ use std::convert::identity;
 
 use bevy_app::{App, Plugin, PreUpdate};
 use bevy_derive::{Deref, DerefMut};
-use bevy_ecs::{component::Component, entity::Entity, query::With, resource::Resource, schedule::{IntoScheduleConfigs as _, common_conditions::resource_exists}, system::{Commands, Query, Res, ResMut}};
+use bevy_ecs::{
+    component::Component,
+    entity::Entity,
+    query::With,
+    resource::Resource,
+    schedule::{IntoScheduleConfigs as _, common_conditions::resource_exists},
+    system::{Commands, Query, Res, ResMut},
+};
 use bevy_log::{error, info};
 use bevy_mod_openxr::{
     resources::{OxrInstance, OxrSystemId},
@@ -82,16 +89,9 @@ fn session_created(session: Res<OxrSession>, mut cmds: Commands) {
     cmds.run_system_cached(create_xdev_trackers);
 }
 
-fn despawn_xdev_trackers(
-    xdev_query: Query<(Entity, &XrSpace), With<XDevTracker>>,
-    mut cmds: Commands,
-    session: Res<OxrSession>,
-) {
-    for (e, space) in &xdev_query {
+fn despawn_xdev_trackers(xdev_query: Query<Entity, With<XDevTracker>>, mut cmds: Commands) {
+    for e in &xdev_query {
         cmds.entity(e).despawn();
-        if let Err(err) = session.destroy_space(*space) {
-            error!("unable to destroy xdev XrSpace: {err}");
-        };
     }
 }
 
