@@ -3,10 +3,19 @@ use std::fmt;
 
 use super::graphics::GraphicsBackend;
 
+use openxr::sys;
 use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum OxrError {
+    /// A native initialization request failed with its original runtime status.
+    #[error("OpenXR {operation}: {source}")]
+    Initialization {
+        /// The native OpenXR entry point and relevant request.
+        operation: &'static str,
+        /// The status returned by the runtime.
+        source: sys::Result,
+    },
     #[error("OpenXR error: {0}")]
     OpenXrError(#[from] openxr::sys::Result),
     #[error("OpenXR loading error: {0}")]

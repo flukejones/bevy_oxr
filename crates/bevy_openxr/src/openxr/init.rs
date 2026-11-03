@@ -358,8 +358,19 @@ impl OxrInitPlugin {
             instance_props.runtime_name, instance_props.runtime_version
         );
 
-        let system_id = instance.system(openxr::FormFactor::HEAD_MOUNTED_DISPLAY)?;
-        let system_props = instance.system_properties(system_id)?;
+        let system_id = instance
+            .system(openxr::FormFactor::HEAD_MOUNTED_DISPLAY)
+            .map_err(|source| OxrError::Initialization {
+                operation: "xrGetSystem(HEAD_MOUNTED_DISPLAY)",
+                source,
+            })?;
+        let system_props =
+            instance
+                .system_properties(system_id)
+                .map_err(|source| OxrError::Initialization {
+                    operation: "xrGetSystemProperties",
+                    source,
+                })?;
 
         info!(
             "Using system: {}",
