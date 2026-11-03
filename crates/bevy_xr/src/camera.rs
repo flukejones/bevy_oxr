@@ -3,14 +3,14 @@ use core::panic;
 use bevy_app::{App, Plugin};
 use bevy_camera::{Camera3d, CameraProjection};
 use bevy_ecs::{component::Component, schedule::SystemSet};
-use bevy_math::{Mat4, Vec3A, Vec4};
+use bevy_math::{Mat4, Vec2, Vec3A, Vec4};
 // use bevy::prelude::SystemSet;
 #[cfg(feature = "reflect")]
-use bevy_reflect::std_traits::ReflectDefault;
-#[cfg(feature = "reflect")]
 use bevy_reflect::Reflect;
-use bevy_render::extract_component::{ExtractComponent, ExtractComponentPlugin};
+#[cfg(feature = "reflect")]
+use bevy_reflect::std_traits::ReflectDefault;
 use bevy_render::RenderApp;
+use bevy_render::extract_component::{ExtractComponent, ExtractComponentPlugin};
 
 use crate::session::XrTracker;
 
@@ -29,14 +29,19 @@ pub struct XrViewInit;
 #[cfg_attr(feature = "reflect", derive(Reflect))]
 #[cfg_attr(feature = "reflect", reflect(Default))]
 pub struct XrProjection {
+    /// Runtime field-of-view projection; rendering uses infinite reverse depth.
     pub projection_matrix: Mat4,
+    /// Positive near distance used when generating the runtime projection.
     pub near: f32,
+    /// Positive finite distance for CPU culling and lighting, independent of infinite depth.
+    pub far: f32,
 }
 
 impl Default for XrProjection {
     fn default() -> Self {
         Self {
             near: 0.1,
+            far: 1000.0,
             projection_matrix: Mat4::IDENTITY,
         }
     }
@@ -52,34 +57,33 @@ impl CameraProjection for XrProjection {
     fn update(&mut self, _width: f32, _height: f32) {}
 
     fn far(&self) -> f32 {
-        self.projection_matrix.to_cols_array()[14]
-            / (self.projection_matrix.to_cols_array()[10] + 1.0)
+        self.far
     }
 
     fn get_frustum_corners(&self, z_near: f32, z_far: f32) -> [Vec3A; 8] {
-        fn normalized_corner(inverse_matrix: &Mat4, near: f32, ndc_x: f32, ndc_y: f32) -> Vec3A {
-            let clip_pos = Vec4::new(ndc_x * near, ndc_y * near, near, near);
-            // I don't know why multiplying the Z axis by -1 is necessary.
-            // As far as I can tell from (likely my incorrect understanding of the code),
-            // PerspectiveProjection::get_frustum_corners() has the Z axis inverted??
-            Vec3A::from_vec4(inverse_matrix.mul_vec4(clip_pos)) / near * Vec3A::new(1., 1., -1.)
-        }
+        let inverse = self.projection_matrix.inverse();
+        let near = self.near;
+        let slope = |ndc_x: f32, ndc_y: f32| {
+            let view = inverse.mul_vec4(Vec4::new(ndc_x * near, ndc_y * near, near, near));
+            Vec2::new(view.x, view.y) / near
+        };
+        // Callers pass view-space depths, negative ahead of the camera; only z keeps the sign.
+        let corner = |slope: Vec2, z: f32| Vec3A::from((slope * z.abs()).extend(z));
 
-        let inv = self.projection_matrix.inverse();
-        let norm_br = normalized_corner(&inv, self.near, 1., -1.);
-        let norm_tr = normalized_corner(&inv, self.near, 1., 1.);
-        let norm_tl = normalized_corner(&inv, self.near, -1., 1.);
-        let norm_bl = normalized_corner(&inv, self.near, -1., -1.);
+        let bottom_right = slope(1., -1.);
+        let top_right = slope(1., 1.);
+        let top_left = slope(-1., 1.);
+        let bottom_left = slope(-1., -1.);
 
         [
-            norm_br * z_near,
-            norm_tr * z_near,
-            norm_tl * z_near,
-            norm_bl * z_near,
-            norm_br * z_far,
-            norm_tr * z_far,
-            norm_tl * z_far,
-            norm_bl * z_far,
+            corner(bottom_right, z_near),
+            corner(top_right, z_near),
+            corner(top_left, z_near),
+            corner(bottom_left, z_near),
+            corner(bottom_right, z_far),
+            corner(top_right, z_far),
+            corner(top_left, z_far),
+            corner(bottom_left, z_far),
         ]
     }
 
@@ -110,7 +114,6 @@ pub fn calculate_projection(near_z: f32, fov: Fov) -> Mat4 {
     // return Mat4::perspective_infinite_reverse_rh(y_fov, x_fov / y_fov, self.near);
 
     let far_z = -1.; //   use infinite proj
-                     // let far_z = self.far;
 
     let tan_angle_left = fov.angle_left.tan();
     let tan_angle_right = fov.angle_right.tan();
@@ -198,10 +201,12 @@ pub fn calculate_projection(near_z: f32, fov: Fov) -> Mat4 {
 mod tests {
     use std::f32::{self, consts::PI};
 
-    use bevy_math::{Mat4,Vec3A};
-    use bevy_camera::{CameraProjection, PerspectiveProjection};
+    use bevy_camera::{CameraProjection, PerspectiveProjection, primitives::Sphere};
+    use bevy_math::{Vec3A, proj};
+    use bevy_transform::components::GlobalTransform;
 
-    const TEST_VALUES: &[(f32, f32)] = &[(0.5, 100.0), (50.0, 200.0)];
+    // View-space depths as the cascade builder passes them: negative ahead of the camera.
+    const TEST_VALUES: &[(f32, f32)] = &[(-0.5, -100.0), (-50.0, -200.0)];
 
     use super::XrProjection;
 
@@ -220,7 +225,7 @@ mod tests {
         let near = 0.1;
 
         let matrix = super::calculate_projection(near, fov);
-        let control = Mat4::perspective_infinite_reverse_rh(2. * half_fov_y, aspect, near);
+        let control = proj::perspective_infinite_reverse(2. * half_fov_y, aspect, near);
 
         assert_eq!(matrix, control);
     }
@@ -236,6 +241,7 @@ mod tests {
 
         let projection = XrProjection {
             near: control_proj.near,
+            far: control_proj.far,
             projection_matrix: control_proj.get_clip_from_view(),
         };
 
@@ -258,8 +264,9 @@ mod tests {
 
         let projection = XrProjection {
             near: control_proj.near,
+            far: control_proj.far,
             // Invert far and near plane to create reverse-Z far-plane perspective matrix.
-            projection_matrix: Mat4::perspective_rh(
+            projection_matrix: proj::perspective(
                 control_proj.fov,
                 control_proj.aspect_ratio,
                 control_proj.far,
@@ -290,6 +297,7 @@ mod tests {
 
         let projection = XrProjection {
             near,
+            far: 1000.0,
             projection_matrix: super::calculate_projection(near, fov),
         };
 
@@ -302,6 +310,39 @@ mod tests {
     }
 
     const TOLERANCE: f32 = 0.0001;
+
+    #[test]
+    fn reverse_infinite_frustum_keeps_room_geometry_and_applies_finite_culling_distance() {
+        let projection = XrProjection {
+            near: 0.1,
+            far: 100.0,
+            projection_matrix: super::calculate_projection(
+                0.1,
+                super::Fov {
+                    angle_left: -0.7,
+                    angle_right: 0.9,
+                    angle_up: 0.8,
+                    angle_down: -0.6,
+                },
+            ),
+        };
+        let frustum = projection.compute_frustum(&GlobalTransform::IDENTITY);
+        let room = Sphere {
+            center: Vec3A::new(0.0, 0.0, -4.0),
+            radius: 0.5,
+        };
+        let distant = Sphere {
+            center: Vec3A::new(0.0, 0.0, -120.0),
+            radius: 1.0,
+        };
+        let behind = Sphere {
+            center: Vec3A::new(0.0, 0.0, 4.0),
+            radius: 0.5,
+        };
+        assert!(frustum.intersects_sphere(&room, true));
+        assert!(!frustum.intersects_sphere(&distant, true));
+        assert!(!frustum.intersects_sphere(&behind, true));
+    }
 
     /// Check whether two sets of frustum corner values are "close enough" within a tolerance.
     fn equals_in_tolerance(a: &[Vec3A; 8], b: &[Vec3A; 8]) -> bool {

@@ -295,6 +295,7 @@ pub fn update_views(
     }
 }
 
+/// Applies the same late eye pose and FOV that the compositor's projection layer consumes.
 pub fn update_views_render_world(
     views: Res<OxrViews>,
     root: Res<XrRootTransform>,
@@ -305,6 +306,16 @@ pub fn update_views_render_world(
             continue;
         };
         extracted_view.world_from_view = root.0.mul_transform(view.pose.to_transform());
+        extracted_view.clip_from_view = calculate_projection(
+            extracted_view.clip_from_view.w_axis.z,
+            Fov {
+                angle_left: view.fov.angle_left,
+                angle_right: view.fov.angle_right,
+                angle_down: view.fov.angle_down,
+                angle_up: view.fov.angle_up,
+            },
+        );
+        extracted_view.clip_from_world = None;
     }
 }
 
