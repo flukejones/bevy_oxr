@@ -134,8 +134,10 @@ unsafe impl GraphicsExt for openxr::Metal {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::TextureUses::UNINITIALIZED,
+                false,
             )
         })
     }
@@ -252,6 +254,7 @@ fn create_graphics(
         // SAFETY: Mirrors Bevy's renderer policy for caller-selected experimental features.
         experimental_features: unsafe { ExperimentalFeatures::enabled() },
         memory_hints: settings.memory_hints.clone(),
+        default_queue: Default::default(),
         trace: wgpu::Trace::Off,
     };
     let (device, queue) = block_on(adapter.request_device(&descriptor))?;

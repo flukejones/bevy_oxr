@@ -10,25 +10,25 @@ resolver = "2"
 members = ["crates/*", "crates/bevy_openxr/examples/android"]
 
 [workspace.dependencies]
-bevy = "0.20.0-dev"
-bevy_android = { version = "0.20.0-dev", default-features = false }
-bevy_ecs = { version = "0.20.0-dev", default-features = false }
-bevy_extract = { version = "0.20.0-dev", default-features = true }
-bevy_math = { version = "0.20.0-dev", default-features = false }
-bevy_render = { version = "0.20.0-dev", default-features = false }
-bevy_core_pipeline = { version = "0.20.0-dev", default-features = false }
-bevy_window = { version = "0.20.0-dev", default-features = false }
-bevy_winit = { version = "0.20.0-dev", default-features = false }
-bevy_pbr = { version = "0.20.0-dev", default-features = false }
-bevy_app = { version = "0.20.0-dev", default-features = false }
-bevy_reflect = { version = "0.20.0-dev", default-features = false }
-bevy_log = { version = "0.20.0-dev", default-features = false }
-bevy_gizmos = { version = "0.20.0-dev", default-features = false }
-bevy_camera = { version = "0.20.0-dev", default-features = false }
-bevy_color = { version = "0.20.0-dev", default-features = false }
-bevy_transform = { version = "0.20.0-dev", default-features = false }
-bevy_derive = { version = "0.20.0-dev", default-features = false }
-bevy_platform = { version = "0.20.0-dev", default-features = false }
+bevy = { git = "https://github.com/flukejones/bevy", branch = "source2-integration" }
+bevy_android = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_ecs = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_extract = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = true }
+bevy_math = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_render = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_core_pipeline = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_window = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_winit = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_pbr = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_app = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_reflect = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_log = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_gizmos = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_camera = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_color = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_transform = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_derive = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
+bevy_platform = { git = "https://github.com/flukejones/bevy", branch = "source2-integration", default-features = false }
 
 
 bevy_mod_xr = { path = "crates/bevy_xr", version = "0.6.0", default-features = false }
@@ -36,8 +36,17 @@ bevy_mod_openxr = { path = "crates/bevy_openxr", version = "0.6.0", default-feat
 bevy_xr_utils = { path = "crates/bevy_xr_utils", version = "0.6.0", default-features = false }
 openxr = "0.22.0"
 thiserror = "2.0.3"
-wgpu = { version = "30", default-features = false, features = ["wgsl"] }
-wgpu-hal = { version = "30", default-features = false }
+wgpu = { version = "31", default-features = false, features = ["wgsl"] }
+wgpu-hal = { version = "31", default-features = false }
+
+[patch.crates-io]
+openxr = { git = "https://github.com/Ralith/openxrs", rev = "9584f99e41dcaeabf7a656b942018a96556d835d" }
+openxr-sys = { git = "https://github.com/Ralith/openxrs", rev = "9584f99e41dcaeabf7a656b942018a96556d835d" }
+naga = { git = "https://github.com/flukejones/wgpu", branch = "source2-integration" }
+wgpu = { git = "https://github.com/flukejones/wgpu", branch = "source2-integration" }
+wgpu-core = { git = "https://github.com/flukejones/wgpu", branch = "source2-integration" }
+wgpu-hal = { git = "https://github.com/flukejones/wgpu", branch = "source2-integration" }
+wgpu-types = { git = "https://github.com/flukejones/wgpu", branch = "source2-integration" }
 
 # Enable a small amount of optimization in the dev profile.
 [profile.dev]

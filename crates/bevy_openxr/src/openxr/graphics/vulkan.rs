@@ -82,6 +82,7 @@ unsafe impl GraphicsExt for openxr::Vulkan {
                     usage: TextureUses::COLOR_TARGET | TextureUses::RESOURCE,
                     memory_flags: wgpu_hal::MemoryFlags::empty(),
                     view_formats: vec![],
+                    texture_binding_view_dimension: None,
                 },
                 Some(owner),
                 wgpu_hal::vulkan::TextureMemory::External,
@@ -104,8 +105,10 @@ unsafe impl GraphicsExt for openxr::Vulkan {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 TextureUses::UNINITIALIZED,
+                false,
             )
         };
         Ok(texture)
@@ -391,6 +394,8 @@ fn init_from_instance_and_dev(
             instance_flags,
             settings.instance_memory_budget_thresholds,
             has_nv_optimus,
+            settings.vulkan_swapchain_kind,
+            None,
             None,
         )?
     };
@@ -473,6 +478,7 @@ fn init_from_instance_and_dev(
                 required_features: wgpu_features,
                 required_limits: limits,
                 memory_hints: settings.memory_hints.clone(),
+                default_queue: Default::default(),
                 trace: wgpu::Trace::Off,
                 experimental_features: ExperimentalFeatures::enabled(),
             },
